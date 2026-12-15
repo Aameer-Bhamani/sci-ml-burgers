@@ -27,3 +27,18 @@ Environment: Python 3.12.16, PyTorch 2.15.0 (see requirements.txt).
 ---
 
 <!-- entries below -->
+
+### 2026-12-15: pinn/nu1.00e-01_w32d6_s0, PINN on u0 = sin(2 pi x), nu = 0.1
+- **Model:** PeriodicMLP (cos/sin x-embedding, tanh), width 32, 6 hidden layers, Xavier init
+- **Parameters:** 5441
+- **Data:** 8000 random collocation points in [0,1]x[0,1] (fixed), 256 IC points
+- **Hardware:** CPU (Apple M1), 1 device
+- **Precision:** float64
+- **Optimiser / schedule:** Adam lr=0.001 for 2000 steps, then L-BFGS (strong Wolfe, history 50)
+- **Epochs / steps:** 2000 Adam + 1000 L-BFGS iterations (1058 evaluations)
+- **Wall-clock:** 91.2 s training (Adam 58.7 s, L-BFGS 32.5 s)
+- **Seed:** 0
+- **Final metrics:** loss 1.57e-06 (residual 1.34e-06, IC 2.30e-07); rel. L2 vs exact 2.89e-04 (t=1: 3.02e-03), max abs 8.25e-04. FV N=256: rel. L2 4.55e-05 in 1.97 s
+- **What went wrong / what fixed it:** No errors or NaNs. There were three spikes in the loss, in the Adam regime. At the transition from adam to L-BGFS, there was a spike. L-BFGS recovered within ~5 evaluations. L-BFGS hit the 1000-iteration cap while still improving, so not converged. Late in L-BFGS the IC loss rose slightly (1.4e-7 → 2.5e-7) as the residual fell. Nothing needed fixing.
+- **Command / config:** `python -m src.train.train_pinn` with {"nu": 0.1, "width": 32, "depth": 6, "n_colloc": 8000, "n_ic": 256, "lambda_ic": 1.0, "adam_steps": 2000, "lr": 0.001, "lbfgs_iters": 1000, "seed": 0, "device": "cpu", "dtype": "float64", "tag": null}
+------------------------------------------------------

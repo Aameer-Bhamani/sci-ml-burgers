@@ -1,0 +1,37 @@
+{
+  "tag": "nu1.00e-02_w32d6_s0",
+  "date": "2026-12-15",
+  "args": {
+    "nu": 0.01,
+    "width": 32,
+    "depth": 6,
+    "n_colloc": 8000,
+    "n_ic": 256,
+    "lambda_ic": 1.0,
+    "adam_steps": 2000,
+    "lr": 0.001,
+    "lbfgs_iters": 1000,
+    "seed": 0,
+    "device": "cpu",
+    "dtype": "float64",
+    "tag": null
+  },
+  "n_params": 5441,
+  "hardware": "arm64 cpu, 1 device",
+  "torch": "2.15.0",
+  "timing_s": {
+    "adam_s": 59.15025429200614,
+    "lbfgs_s": 32.30205100000603,
+    "lbfgs_iters_done": 1000,
+    "lbfgs_evals": 1075
+  },
+  "final_loss": 1.9749986385260516e-06,
+  "final_residual_loss": 1.930855303437661e-06,
+  "final_ic_loss": 4.4143335088390884e-08,
+  "pinn_rel_l2": 0.00031184046068345744,
+  "pinn_max_abs": 0.0007022399655142869,
+  "pinn_rel_l2_t1": 0.0008471702654999771,
+  "fv_N": 256,
+  "fv_rel_l2": 0.0010470935968187854,
+  "fv_time_s": 0.2070824169786647
+}

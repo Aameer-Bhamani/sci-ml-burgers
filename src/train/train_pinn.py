@@ -1,1 +1,193 @@
-"""PINN training entry point. Not yet written."""
+"""Train a PINN on viscous Burgers with u0 = sin(2 pi x): Adam first, then L-BFGS.
+
+Run from the repo root, e.g.
+    .venv/bin/python -m src.train.train_pinn --nu 0.01/pi
+    .venv/bin/python -m src.train.train_pinn --nu 0.1 --adam-steps 2000 --lbfgs-iters 1000   # quick
+
+Outputs go to results/pinn/<tag>/: metrics.json, figures, and (gitignored) model.pt and history.npz.
+At the end the script prints a block to paste into RUNLOG.md; fill in the "what went wrong" line yourself.
+
+Why two optimisers: Adam is robust far from a minimum, where the loss landscape of a PINN is badly
+conditioned; L-BFGS builds a curvature model and converges much faster close to a minimum, but needs
+deterministic full-batch gradients and a line search, and can stall or diverge from a poor start.
+"""
+
+import argparse
+import datetime as dt
+import json
+import math
+import platform
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from src.eval.metrics import max_abs, relative_l2
+from src.eval.plots import loss_history, snapshot_lines, spacetime_panels
+from src.models.mlp import PeriodicMLP
+from src.models.pinn import pinn_loss
+from src.solvers.cole_hopf import cole_hopf_sine, cole_hopf_sine_cell_averages
+from src.solvers.fv_burgers import cell_centres, solve
+
+
+def parse_nu(s: str) -> float:
+    """Accept '0.01', '0.01/pi' or '1e-3/pi'."""
+    s = s.strip().lower()
+    if s.endswith("/pi"):
+        return float(s[:-3]) / math.pi
+    return float(s)
+
+
+def get_args():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--nu", type=parse_nu, default=0.01 / math.pi)
+    p.add_argument("--width", type=int, default=32)
+    p.add_argument("--depth", type=int, default=6, help="hidden layers")
+    p.add_argument("--n-colloc", type=int, default=8000, help="interior collocation points")
+    p.add_argument("--n-ic", type=int, default=256, help="initial-condition points")
+    p.add_argument("--lambda-ic", type=float, default=1.0)
+    p.add_argument("--adam-steps", type=int, default=10000)
+    p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--lbfgs-iters", type=int, default=5000)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device", default="cpu", choices=["cpu", "mps"])
+    p.add_argument("--dtype", default="float64", choices=["float32", "float64"])
+    p.add_argument("--tag", default=None)
+    a = p.parse_args()
+    if a.device == "mps" and a.dtype == "float64":
+        p.error("MPS has no float64; use --dtype float32 with --device mps")
+    return a
+
+
+def train(model, x_r, t_r, x_ic, args, log_every=1000):
+    hist = {"total": [], "residual": [], "ic": []}
+
+    def record(total, lr_, lic):
+        hist["total"].append(total.item())
+        hist["residual"].append(lr_.item())
+        hist["ic"].append(lic.item())
+
+    # ---- phase 1: Adam
+    opt = torch.optim.Adam(model.parameters(), lr=args.lr)
+    t0 = time.perf_counter()
+    for step in range(args.adam_steps):
+        opt.zero_grad()
+        total, lr_, lic = pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)
+        total.backward()
+        opt.step()
+        record(total, lr_, lic)
+        if not math.isfinite(hist["total"][-1]):
+            raise FloatingPointError(f"loss became {hist['total'][-1]} at Adam step {step}")
+        if step % log_every == 0 or step == args.adam_steps - 1:
+            print(f"adam {step:6d}  loss {hist['total'][-1]:.3e}  (res {hist['residual'][-1]:.2e}, ic {hist['ic'][-1]:.2e})")
+    t_adam = time.perf_counter() - t0
+
+    # ---- phase 2: L-BFGS (full batch; one .step() runs up to max_iter iterations)
+    opt = torch.optim.LBFGS(model.parameters(), lr=1.0, max_iter=args.lbfgs_iters,
+                            max_eval=int(1.25 * args.lbfgs_iters), history_size=50,
+                            tolerance_grad=1e-10, tolerance_change=1e-14, line_search_fn="strong_wolfe")
+    n_eval = 0
+
+    def closure():
+        nonlocal n_eval
+        opt.zero_grad()
+        total, lr_, lic = pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)
+        total.backward()
+        record(total, lr_, lic)
+        n_eval += 1
+        if n_eval % log_every == 0:
+            print(f"lbfgs eval {n_eval:6d}  loss {hist['total'][-1]:.3e}")
+        return total
+
+    t0 = time.perf_counter()
+    if args.lbfgs_iters > 0:
+        opt.step(closure)
+    t_lbfgs = time.perf_counter() - t0
+    n_iter = opt.state[opt._params[0]].get("n_iter", 0) if args.lbfgs_iters > 0 else 0
+    print(f"lbfgs done: {n_iter} iterations, {n_eval} loss/gradient evaluations, loss {hist['total'][-1]:.3e}")
+    return hist, {"adam_s": t_adam, "lbfgs_s": t_lbfgs, "lbfgs_iters_done": int(n_iter), "lbfgs_evals": n_eval}
+
+
+@torch.no_grad()
+def predict(model, x, t, device, dtype):
+    X, T = np.meshgrid(x, t)                       # shape (len(t), len(x))
+    xt = torch.tensor(X.reshape(-1, 1), device=device, dtype=dtype)
+    tt = torch.tensor(T.reshape(-1, 1), device=device, dtype=dtype)
+    return model(xt, tt).cpu().numpy().reshape(X.shape)
+
+
+def main():
+    args = get_args()
+    torch.manual_seed(args.seed)
+    dtype = getattr(torch, args.dtype)
+    device = torch.device(args.device)
+    tag = args.tag or f"nu{args.nu:.2e}_w{args.width}d{args.depth}_s{args.seed}"
+    out = Path("results/pinn") / tag
+    out.mkdir(parents=True, exist_ok=True)
+
+    model = PeriodicMLP(args.width, args.depth).to(device=device, dtype=dtype)
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"{tag}: {n_params} parameters, {args.device}, {args.dtype}")
+
+    # Collocation points: fixed uniform random sample of [0,1) x [0,1].
+    x_r = torch.rand(args.n_colloc, 1, device=device, dtype=dtype).requires_grad_(True)
+    t_r = torch.rand(args.n_colloc, 1, device=device, dtype=dtype).requires_grad_(True)
+    x_ic = (torch.arange(args.n_ic, device=device, dtype=dtype) / args.n_ic).reshape(-1, 1)
+
+    hist, timing = train(model, x_r, t_r, x_ic, args)
+
+    # ---- evaluation against the exact solution, on a 256 x 101 grid of cell centres and times
+    N = 256
+    x, t = cell_centres(N), np.linspace(0.0, 1.0, 101)
+    u_exact = np.stack([cole_hopf_sine(x, tk, args.nu) for tk in t])
+    u_pinn = predict(model, x, t, device, dtype)
+
+    # FV on the same grid, as the classical baseline (its error vs exact cell averages)
+    t0 = time.perf_counter()
+    u_fv = solve(cole_hopf_sine_cell_averages(N, 0.0, args.nu), args.nu, list(t))
+    t_fv = time.perf_counter() - t0
+    u_exact_avg = np.stack([cole_hopf_sine_cell_averages(N, tk, args.nu) for tk in t])
+
+    metrics = {
+        "tag": tag, "date": dt.date.today().isoformat(), "args": vars(args), "n_params": n_params,
+        "hardware": f"{platform.machine()} {args.device}, 1 device", "torch": torch.__version__,
+        "timing_s": timing, "final_loss": hist["total"][-1], "final_residual_loss": hist["residual"][-1],
+        "final_ic_loss": hist["ic"][-1],
+        "pinn_rel_l2": relative_l2(u_pinn, u_exact), "pinn_max_abs": max_abs(u_pinn, u_exact),
+        "pinn_rel_l2_t1": relative_l2(u_pinn[-1], u_exact[-1]),
+        "fv_N": N, "fv_rel_l2": relative_l2(u_fv, u_exact_avg), "fv_time_s": t_fv,
+    }
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+    np.savez(out / "history.npz", **{k: np.array(v) for k, v in hist.items()})
+    torch.save(model.state_dict(), out / "model.pt")
+
+    nu_s = f"{args.nu:.4g}"
+    spacetime_panels(x, t, [u_exact, u_pinn, np.abs(u_pinn - u_exact)],
+                     ["exact (Cole-Hopf)", "PINN", "|PINN - exact|"], out / "spacetime.png",
+                     suptitle=f"Burgers, nu = {nu_s}: PINN rel. L2 = {metrics['pinn_rel_l2']:.2e}")
+    snapshot_lines(x, t, u_exact, u_pinn, [0.0, 0.25, 0.5, 1.0], out / "snapshots.png",
+                   title=f"nu = {nu_s}: exact (solid) vs PINN (dashed)")
+    loss_history(hist, args.adam_steps, out / "loss.png", title=f"PINN loss, nu = {nu_s}")
+
+    total_s = timing["adam_s"] + timing["lbfgs_s"]
+    print(f"""
+---------------- paste into RUNLOG.md ----------------
+### {metrics['date']}: pinn/{tag}, PINN on u0 = sin(2 pi x), nu = {nu_s}
+- **Model:** PeriodicMLP (cos/sin x-embedding, tanh), width {args.width}, {args.depth} hidden layers, Xavier init
+- **Parameters:** {n_params}
+- **Data:** {args.n_colloc} random collocation points in [0,1]x[0,1] (fixed), {args.n_ic} IC points
+- **Hardware:** {args.device.upper()} (Apple M1), 1 device
+- **Precision:** {args.dtype}
+- **Optimiser / schedule:** Adam lr={args.lr} for {args.adam_steps} steps, then L-BFGS (strong Wolfe, history 50)
+- **Epochs / steps:** {args.adam_steps} Adam + {timing['lbfgs_iters_done']} L-BFGS iterations ({timing['lbfgs_evals']} evaluations)
+- **Wall-clock:** {total_s:.1f} s training (Adam {timing['adam_s']:.1f} s, L-BFGS {timing['lbfgs_s']:.1f} s)
+- **Seed:** {args.seed}
+- **Final metrics:** loss {metrics['final_loss']:.2e} (residual {metrics['final_residual_loss']:.2e}, IC {metrics['final_ic_loss']:.2e}); rel. L2 vs exact {metrics['pinn_rel_l2']:.2e} (t=1: {metrics['pinn_rel_l2_t1']:.2e}), max abs {metrics['pinn_max_abs']:.2e}. FV N={N}: rel. L2 {metrics['fv_rel_l2']:.2e} in {t_fv:.2f} s
+- **What went wrong / what fixed it:** <fill in>
+- **Command / config:** `python -m src.train.train_pinn` with {json.dumps({k: v for k, v in vars(args).items()})}
+------------------------------------------------------""")
+
+
+if __name__ == "__main__":
+    main()
