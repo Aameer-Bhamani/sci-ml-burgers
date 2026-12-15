@@ -93,7 +93,9 @@ loops and experiments yourself; plotting can be requested.
   \item Near a minimum, the Hessian's largest eigenvalue sets the largest stable learning rate and its smallest
         eigenvalue sets how slowly training converges. Ill-conditioning in optimisation is stiffness in ODEs.
   \item Momentum and Adam take larger effective steps without going unstable: momentum by adding inertia,
-        Adam by rescaling each parameter's step separately, like local time stepping.
+        Adam by rescaling each parameter's step separately, like local time stepping. Their limits differ from
+        plain gradient descent's: $\eta\lmax<2(1+\beta)$ for heavy ball, and $38$ for the curvature Adam sees
+        (with $\beta_1=0.9$), not $2$.
   \item A learning-rate schedule gives fast progress early and stable, precise convergence late.
   \item Initialisation decides whether signals and gradients survive the trip through a deep network.
   \item A model is judged on data it did not train on. A validation set is the verification test of machine learning.
@@ -153,6 +155,20 @@ $\lmin$ and $\lmax$, the rate improves to
 which for $\kappa=100$ is $9/11\approx 0.82$: about 12 steps per decade instead of 115. The cost is that a badly
 chosen $\beta$ overshoots and rings. \texttt{torch.optim.SGD(..., momentum=0.9)} implements a variant of this.
 
+\textbf{Stability limit with momentum.} Along one eigendirection, $\vth_{k+1} = (1+\beta-\eta\lambda)\vth_k - \beta\vth_{k-1}$,
+with characteristic polynomial $z^2-(1+\beta-\eta\lambda)z+\beta=0$. For $0\le\beta<1$ both roots lie inside the unit
+circle if and only if $|1+\beta-\eta\lambda|<1+\beta$, that is
+\begin{equation}
+  0 < \eta\lambda < 2(1+\beta).
+\end{equation}
+Momentum therefore \emph{raises} the stability limit, from $2$ to $2(1+\beta)$ (to $3.8$ for $\beta=0.9$). At the limit the
+root crossing the unit circle is $z=-1$: the parameters flip sign every step with growing amplitude, exactly as in
+plain gradient descent. If the momentum is written as an exponential average, $\vm_k=\beta\vm_{k-1}+(1-\beta)\vg_k$ (Adam's
+form), the effective step is $\eta(1-\beta)$ and the limit becomes
+\begin{equation}
+  \eta\lambda < \frac{2(1+\beta_1)}{1-\beta_1} = 38 \qquad (\beta_1 = 0.9).
+\end{equation}
+
 \subsection{3. Adam and AdamW}
 Adam keeps exponential running averages of the gradient $\vg_k = \grad(\vth_k)$ and of its elementwise square,
 corrects them for starting at zero, and divides one by the square root of the other:
@@ -170,6 +186,30 @@ a per-parameter diagonal preconditioner, much like \emph{local time stepping}, w
 own $\Delta t$. That is why Adam trains well with little tuning, and also why, at a fixed $\eta$, the step does
 not shrink as $\vg\to 0$ near a minimum. If $\vg$ is consistently small, $\hat{\vm}/\sqrt{\hat{\vv}}$ stays of
 order one. You saw the result in Lesson~1: late-training spikes.
+
+\textbf{Where the spikes come from (measured on the project PINN).} For Adam the relevant curvature is that of the
+\emph{rescaled} problem, $\lambda_{\max}\bigl(P^{1/2}HP^{1/2}\bigr)$ with $P=\operatorname{diag}\bigl(\eta/(\sqrt{\hat\vv}+\epsilon)\bigr)$,
+and the stability limit for it is $38$ (above). Two slow processes push it upwards: training sharpens the loss as the
+network fits finer features, and during quiet stretches $\hat\vv$ decays, so the effective step grows. When the
+rescaled curvature crosses $38$, the sharpest direction goes unstable: successive updates point in opposite
+directions and the gradient grows by a constant factor per step. The large gradients then raise $\hat\vv$ for exactly
+those parameters, the effective step falls, and the instability switches itself off. Then $\hat\vv$ decays again and the
+cycle repeats. On the PINN at $\nu=0.01$ (step 1170--1240, power iteration on Hessian-vector products):
+\begin{center}\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & spike starts (1170) & peak (1192) & recovered (1240)\\
+\midrule
+$\lambda_{\max}(H)$ & 540 & 536 & 536\\
+$\lambda_{\max}(P^{1/2}HP^{1/2})$, limit $38$ & 38.3 & 38.8 & 36.8\\
+\bottomrule
+\end{tabular}
+\end{center}
+The raw curvature barely changed. Recovery came from Adam cutting its own step (by 3\% at the median parameter and up to
+20\% for some), not from the parameters moving to a flatter region. A lower $\eta$ delays the crossing and makes the
+spikes smaller, but training keeps sharpening the loss until it reaches whatever limit is set, so the spikes are
+postponed rather than removed. A decaying schedule keeps moving the limit away; L-BFGS's line search only accepts
+steps that reduce the loss, so it cannot run away like this.
 
 \textbf{Weight decay.} With an L2 penalty $\tfrac{\lambda}{2}\|\vth\|^2$, Adam's \texttt{weight\_decay} adds
 $\lambda\vth$ to $\vg$ before the rescaling, so parameters with large gradients are barely regularised. AdamW
@@ -513,6 +553,8 @@ Design a split that avoids leakage for trajectory data & \\
   \item Nocedal and Wright, \emph{Numerical Optimization}, 2nd ed.\ (2006): the L-BFGS chapter. [confident]
   \item Cohen et al., ``Gradient Descent on Neural Networks Typically Occurs at the Edge of Stability'',
         ICLR 2021. Directly about the $\eta < 2/\lmax$ picture in real networks. [fairly confident]
+  \item Cohen et al., ``Adaptive Gradient Methods at the Edge of Stability'', arXiv 2022. The limit of $38$ for
+        Adam's rescaled curvature with $\beta_1=0.9$. [fairly confident on title, authors and result; verify]
   \item Karpathy, ``A Recipe for Training Neural Networks'' (blog post, 2019). Practical debugging habits.
         [confident]
   \item PyTorch documentation: \texttt{torch.optim}, including ``How to adjust learning rate''. [confident]
