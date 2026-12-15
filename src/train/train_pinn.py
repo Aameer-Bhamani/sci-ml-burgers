@@ -13,6 +13,7 @@ deterministic full-batch gradients and a line search, and can stall or diverge f
 """
 
 import argparse
+import copy
 import datetime as dt
 import json
 import math
@@ -25,6 +26,7 @@ import torch
 
 from src.eval.metrics import max_abs, relative_l2
 from src.eval.plots import loss_history, snapshot_lines, spacetime_panels
+from src.eval.sharpness import adam_step_sizes, sharpness
 from src.models.mlp import PeriodicMLP
 from src.models.pinn import pinn_loss
 from src.solvers.cole_hopf import cole_hopf_sine, cole_hopf_sine_cell_averages
@@ -49,6 +51,12 @@ def get_args():
     p.add_argument("--lambda-ic", type=float, default=1.0)
     p.add_argument("--adam-steps", type=int, default=10000)
     p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--lr-schedule", default="constant", choices=["constant", "cosine"],
+                   help="cosine: decay from lr to lr/100 over the Adam phase")
+    p.add_argument("--adam-last", action="store_true",
+                   help="hand Adam's LAST weights to L-BFGS (default: its best weights)")
+    p.add_argument("--sharpness-every", type=int, default=0,
+                   help="measure Hessian sharpness every n Adam steps (0 = off; ~3 s per measurement)")
     p.add_argument("--lbfgs-iters", type=int, default=5000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cpu", choices=["cpu", "mps"])
@@ -61,7 +69,7 @@ def get_args():
 
 
 def train(model, x_r, t_r, x_ic, args, log_every=1000):
-    hist = {"total": [], "residual": [], "ic": []}
+    hist = {"total": [], "residual": [], "ic": [], "sharpness": []}   # sharpness: (step, lambda_H, lambda_Adam)
 
     def record(total, lr_, lic):
         hist["total"].append(total.item())
@@ -70,18 +78,37 @@ def train(model, x_r, t_r, x_ic, args, log_every=1000):
 
     # ---- phase 1: Adam
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
+    sched = (torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.adam_steps, eta_min=args.lr / 100)
+             if args.lr_schedule == "cosine" else None)
+    loss_fn = lambda: pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)[0]
+    best_loss, best_step, best_state, t_sharp = math.inf, -1, None, 0.0
     t0 = time.perf_counter()
     for step in range(args.adam_steps):
+        if args.sharpness_every and step > 0 and step % args.sharpness_every == 0:
+            ts = time.perf_counter()
+            lam_h = sharpness(loss_fn, model.parameters())
+            lam_a = sharpness(loss_fn, model.parameters(), precond=adam_step_sizes(opt))
+            hist["sharpness"].append((step, lam_h, lam_a))
+            t_sharp += time.perf_counter() - ts
+            print(f"       sharpness at step {step}: lambda_max(H) = {lam_h:.3e}, Adam-rescaled = {lam_a:.2f} (limit 38)")
         opt.zero_grad()
         total, lr_, lic = pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)
         total.backward()
+        if total.item() < best_loss:          # loss of the weights BEFORE this step's update
+            best_loss, best_step = total.item(), step
+            best_state = copy.deepcopy(model.state_dict())    # state_dict holds live references: copy it
         opt.step()
+        if sched is not None:
+            sched.step()
         record(total, lr_, lic)
         if not math.isfinite(hist["total"][-1]):
             raise FloatingPointError(f"loss became {hist['total'][-1]} at Adam step {step}")
         if step % log_every == 0 or step == args.adam_steps - 1:
             print(f"adam {step:6d}  loss {hist['total'][-1]:.3e}  (res {hist['residual'][-1]:.2e}, ic {hist['ic'][-1]:.2e})")
-    t_adam = time.perf_counter() - t0
+    t_adam = time.perf_counter() - t0 - t_sharp          # training time only, sharpness excluded
+    if not args.adam_last and best_state is not None:
+        model.load_state_dict(best_state)
+        print(f"handing Adam's best weights to L-BFGS: step {best_step}, loss {best_loss:.3e} (last {hist['total'][-1]:.3e})")
 
     # ---- phase 2: L-BFGS (full batch; one .step() runs up to max_iter iterations)
     opt = torch.optim.LBFGS(model.parameters(), lr=1.0, max_iter=args.lbfgs_iters,
@@ -106,7 +133,8 @@ def train(model, x_r, t_r, x_ic, args, log_every=1000):
     t_lbfgs = time.perf_counter() - t0
     n_iter = opt.state[opt._params[0]].get("n_iter", 0) if args.lbfgs_iters > 0 else 0
     print(f"lbfgs done: {n_iter} iterations, {n_eval} loss/gradient evaluations, loss {hist['total'][-1]:.3e}")
-    return hist, {"adam_s": t_adam, "lbfgs_s": t_lbfgs, "lbfgs_iters_done": int(n_iter), "lbfgs_evals": n_eval}
+    return hist, {"adam_s": t_adam, "lbfgs_s": t_lbfgs, "lbfgs_iters_done": int(n_iter), "lbfgs_evals": n_eval,
+                  "sharpness_s": t_sharp, "adam_best_step": best_step, "adam_best_loss": best_loss}
 
 
 @torch.no_grad()
@@ -158,6 +186,7 @@ def main():
         "pinn_rel_l2_t1": relative_l2(u_pinn[-1], u_exact[-1]),
         "fv_N": N, "fv_rel_l2": relative_l2(u_fv, u_exact_avg), "fv_time_s": t_fv,
     }
+    metrics["sharpness"] = hist["sharpness"]
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     np.savez(out / "history.npz", **{k: np.array(v) for k, v in hist.items()})
     torch.save(model.state_dict(), out / "model.pt")
@@ -179,9 +208,9 @@ def main():
 - **Data:** {args.n_colloc} random collocation points in [0,1]x[0,1] (fixed), {args.n_ic} IC points
 - **Hardware:** {args.device.upper()} (Apple M1), 1 device
 - **Precision:** {args.dtype}
-- **Optimiser / schedule:** Adam lr={args.lr} for {args.adam_steps} steps, then L-BFGS (strong Wolfe, history 50)
+- **Optimiser / schedule:** Adam lr={args.lr} ({args.lr_schedule}) for {args.adam_steps} steps, then L-BFGS (strong Wolfe, history 50) from Adam's {"last" if args.adam_last else f"best weights (step {timing['adam_best_step']})"}
 - **Epochs / steps:** {args.adam_steps} Adam + {timing['lbfgs_iters_done']} L-BFGS iterations ({timing['lbfgs_evals']} evaluations)
-- **Wall-clock:** {total_s:.1f} s training (Adam {timing['adam_s']:.1f} s, L-BFGS {timing['lbfgs_s']:.1f} s)
+- **Wall-clock:** {total_s:.1f} s training (Adam {timing['adam_s']:.1f} s, L-BFGS {timing['lbfgs_s']:.1f} s){f"; plus {timing['sharpness_s']:.1f} s of sharpness measurements, excluded" if timing['sharpness_s'] else ""}
 - **Seed:** {args.seed}
 - **Final metrics:** loss {metrics['final_loss']:.2e} (residual {metrics['final_residual_loss']:.2e}, IC {metrics['final_ic_loss']:.2e}); rel. L2 vs exact {metrics['pinn_rel_l2']:.2e} (t=1: {metrics['pinn_rel_l2_t1']:.2e}), max abs {metrics['pinn_max_abs']:.2e}. FV N={N}: rel. L2 {metrics['fv_rel_l2']:.2e} in {t_fv:.2f} s
 - **What went wrong / what fixed it:** <fill in>
