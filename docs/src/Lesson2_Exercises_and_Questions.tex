@@ -1,0 +1,525 @@
+\documentclass[11pt,a4paper]{article}
+% Build:  cd docs/src && latexmk -pdf Lesson2_Exercises_and_Questions.tex
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=18mm,bottom=22mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{needspace}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------- look
+\definecolor{navy}{HTML}{1F3A5F}
+\definecolor{greytxt}{HTML}{555555}
+\definecolor{rule}{HTML}{C9D3E0}
+\definecolor{boxbg}{HTML}{F6F8FB}
+\definecolor{codebg}{HTML}{F4F4F4}
+
+\titleformat{\section}{\Large\bfseries\sffamily\color{navy}}{}{0pt}{}
+\titleformat{\subsection}{\large\bfseries\sffamily\color{navy}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{14pt}{5pt}
+\titlespacing*{\subsection}{0pt}{10pt}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[L]{\footnotesize\color{greytxt}Lesson 2 exercises and check questions -- Zenithon ML for PDEs preparation}
+\fancyfoot[R]{\footnotesize\color{greytxt}Page \thepage}
+
+\newtcolorbox{note}{colback=boxbg,colframe=rule,boxrule=0.5pt,arc=1pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+\newtcolorbox{answerbox}[1][28mm]{colback=white,colframe=rule,boxrule=0.5pt,arc=1pt,height=#1}
+\newcommand{\expected}[1]{{\small\itshape\color{greytxt}#1\par}}
+
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{codebg},frame=single,rulecolor=\color{rule},
+        framesep=4pt,xleftmargin=4pt,xrightmargin=4pt,columns=fullflexible,keepspaces=true,
+        showstringspaces=false,commentstyle=\color{greytxt},language=Python,upquote=true}
+
+% ---------------------------------------------------------------- maths shorthands
+\newcommand{\vth}{\bm{\theta}}
+\newcommand{\ve}{\bm{e}}
+\newcommand{\vg}{\bm{g}}
+\newcommand{\vm}{\bm{m}}
+\newcommand{\vv}{\bm{v}}
+\newcommand{\lmax}{\lambda_{\max}}
+\newcommand{\lmin}{\lambda_{\min}}
+\newcommand{\grad}{\nabla L}
+\DeclareMathOperator{\Var}{Var}
+
+\hypersetup{pdftitle={Lesson 2: Training mechanics},pdfauthor={Zenithon ML for PDEs preparation}}
+
+\begin{document}
+
+{\sffamily\bfseries\color{navy}\fontsize{22}{26}\selectfont Lesson 2: Training mechanics\par}
+\vspace{3pt}
+{\color{greytxt}Optimisers, learning-rate schedules, initialisation, loss functions and generalisation.
+Exercises, check questions and reference notes. About 5 hours. Read the notes, do the exercises, then answer
+the questions in your own words before looking anything up.\par}
+
+\begin{note}
+\textbf{Why this lesson matters for the project.} Lesson 1 ended with three open threads: Adam's loss spikes,
+a learning rate that was either fast and unstable or stable and slow, and an untested claim about overfitting.
+This lesson resolves all three. Everything here is used directly in the project: PINNs are usually trained with
+Adam followed by L-BFGS, FNOs with Adam or AdamW and a decaying schedule, and both need a validation set to be
+judged honestly.
+\end{note}
+
+% ================================================================= SETUP
+\section{Setup}
+\begin{lstlisting}[language=bash]
+source .venv/bin/activate        # Python 3.12, PyTorch 2.15 (check: which python)
+mkdir -p lesson_2/Code
+python -c "import torch; print(torch.__version__)"
+\end{lstlisting}
+Use the CPU throughout: the models are small, and float64 is needed for Exercise~1. Fix the seed in every run
+and record final loss, parameter count and wall-clock time, as in Lesson~1. Write the optimiser step, training
+loops and experiments yourself; plotting can be requested.
+
+% ================================================================= KEY IDEAS
+\section{Key ideas to keep in mind}
+\begin{itemize}
+  \item Gradient descent is explicit Euler applied to the gradient flow $\dot{\vth} = -\grad(\vth)$, with the
+        learning rate as the time step. It inherits explicit Euler's stability limit.
+  \item Near a minimum, the Hessian's largest eigenvalue sets the largest stable learning rate and its smallest
+        eigenvalue sets how slowly training converges. Ill-conditioning in optimisation is stiffness in ODEs.
+  \item Momentum and Adam take larger effective steps without going unstable: momentum by adding inertia,
+        Adam by rescaling each parameter's step separately, like local time stepping.
+  \item A learning-rate schedule gives fast progress early and stable, precise convergence late.
+  \item Initialisation decides whether signals and gradients survive the trip through a deep network.
+  \item A model is judged on data it did not train on. A validation set is the verification test of machine learning.
+\end{itemize}
+
+% ================================================================= NOTES
+\section{Notes}
+
+\subsection{1. Gradient descent as a time-stepping scheme}
+Near a minimum $\vth^\ast$, expand the loss to second order in the error $\ve = \vth - \vth^\ast$:
+\begin{equation}
+  L(\vth) \approx L(\vth^\ast) + \tfrac12\, \ve^{\mathsf T} H \ve,
+  \qquad \grad(\vth) \approx H\ve,
+\end{equation}
+where $H$ is the Hessian (symmetric positive definite, eigenvalues $\lmin \le \dots \le \lmax$, eigenvectors
+$\bm{q}_i$). The gradient-descent update $\vth_{k+1} = \vth_k - \eta\,\grad(\vth_k)$ becomes
+\begin{equation}
+  \ve_{k+1} = (I - \eta H)\,\ve_k
+  \quad\Longrightarrow\quad
+  \bm{q}_i^{\mathsf T}\ve_{k} = (1-\eta\lambda_i)^k\, \bm{q}_i^{\mathsf T}\ve_0 .
+\end{equation}
+Each eigen-component is multiplied by its own amplification factor $1-\eta\lambda_i$ per step.
+\begin{itemize}
+  \item \textbf{Stability.} Every component decays if and only if $|1-\eta\lambda_i|<1$ for all $i$:
+        \begin{equation}
+          0 < \eta < \frac{2}{\lmax}.
+        \end{equation}
+        Past this the stiffest direction oscillates with growing amplitude: the loss spikes or diverges.
+  \item \textbf{Speed.} The slowest component decays like $|1-\eta\lmin|^k$. The best fixed step balances the
+        two extreme factors, $1-\eta\lmin = -(1-\eta\lmax)$, giving
+        \begin{equation}
+          \eta_{\text{opt}} = \frac{2}{\lmin+\lmax},
+          \qquad
+          \rho_{\text{GD}} = \frac{\kappa-1}{\kappa+1},
+          \qquad
+          \kappa = \frac{\lmax}{\lmin}.
+        \end{equation}
+        For $\kappa = 100$, $\rho = 99/101 \approx 0.980$: about $\ln 10/|\ln\rho| \approx 115$ steps per
+        factor of 10.
+  \item \textbf{CFD reading.} This is pseudo-time stepping to a steady state with forward Euler. The largest
+        eigenvalue limits the step (the analogue of a CFL condition), the smallest controls convergence, and a
+        large $\kappa$ is stiffness. Everything you know about why explicit schemes struggle with stiff systems
+        applies.
+\end{itemize}
+
+\subsection{2. Momentum}
+Heavy-ball momentum keeps a running direction:
+\begin{equation}
+  \vv_{k+1} = \beta\,\vv_k + \grad(\vth_k), \qquad \vth_{k+1} = \vth_k - \eta\,\vv_{k+1}.
+\end{equation}
+Eliminating $\vv$ gives a two-step scheme, $\vth_{k+1} = \vth_k - \eta\grad(\vth_k) + \beta(\vth_k-\vth_{k-1})$:
+a damped oscillator rolling down the loss surface. On a quadratic, with $\eta$ and $\beta$ tuned to
+$\lmin$ and $\lmax$, the rate improves to
+\begin{equation}
+  \rho_{\text{HB}} = \frac{\sqrt{\kappa}-1}{\sqrt{\kappa}+1},
+\end{equation}
+which for $\kappa=100$ is $9/11\approx 0.82$: about 12 steps per decade instead of 115. The cost is that a badly
+chosen $\beta$ overshoots and rings. \texttt{torch.optim.SGD(..., momentum=0.9)} implements a variant of this.
+
+\subsection{3. Adam and AdamW}
+Adam keeps exponential running averages of the gradient $\vg_k = \grad(\vth_k)$ and of its elementwise square,
+corrects them for starting at zero, and divides one by the square root of the other:
+\begin{align}
+  \vm_k &= \beta_1 \vm_{k-1} + (1-\beta_1)\,\vg_k, &
+  \hat{\vm}_k &= \frac{\vm_k}{1-\beta_1^{\,k}}, \\
+  \vv_k &= \beta_2 \vv_{k-1} + (1-\beta_2)\,\vg_k^{2}, &
+  \hat{\vv}_k &= \frac{\vv_k}{1-\beta_2^{\,k}}, \\
+  \vth_{k+1} &= \vth_k - \eta\,\frac{\hat{\vm}_k}{\sqrt{\hat{\vv}_k}+\epsilon}, &&
+\end{align}
+with all operations elementwise and defaults $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\epsilon = 10^{-8}$.
+
+Dividing by $\sqrt{\hat{\vv}}$ makes each parameter's step roughly $\eta$ in size whatever the gradient's scale:
+a per-parameter diagonal preconditioner, much like \emph{local time stepping}, where each cell advances with its
+own $\Delta t$. That is why Adam trains well with little tuning, and also why, at a fixed $\eta$, the step does
+not shrink as $\vg\to 0$ near a minimum. If $\vg$ is consistently small, $\hat{\vm}/\sqrt{\hat{\vv}}$ stays of
+order one. You saw the result in Lesson~1: late-training spikes.
+
+\textbf{Weight decay.} With an L2 penalty $\tfrac{\lambda}{2}\|\vth\|^2$, Adam's \texttt{weight\_decay} adds
+$\lambda\vth$ to $\vg$ before the rescaling, so parameters with large gradients are barely regularised. AdamW
+applies the decay directly and separately from the adaptive step (``decoupled''):
+\begin{equation}
+  \vth_{k+1} = \vth_k - \eta\left(\frac{\hat{\vm}_k}{\sqrt{\hat{\vv}_k}+\epsilon} + \lambda\,\vth_k\right).
+\end{equation}
+Prefer \texttt{torch.optim.AdamW} when you want weight decay.
+
+\subsection{4. Learning-rate schedules and L-BFGS}
+\begin{itemize}
+  \item \textbf{Step decay} (\texttt{StepLR}): multiply $\eta$ by a factor every $N$ epochs.
+  \item \textbf{Cosine} (\texttt{CosineAnnealingLR}) over $T$ epochs:
+        \begin{equation}
+          \eta_t = \eta_{\min} + \tfrac12(\eta_{\max}-\eta_{\min})\left(1+\cos\frac{\pi t}{T}\right).
+        \end{equation}
+  \item \textbf{Plateau} (\texttt{ReduceLROnPlateau}): reduce $\eta$ when a monitored loss stops improving.
+  \item \textbf{Warm-up}: start small and ramp up. It protects against early instability in large models, like
+        ramping the CFL number during start-up.
+  \item \textbf{L-BFGS} is quasi-Newton: it approximates the inverse Hessian from the last $m$ pairs
+        $(\bm{s}_j,\bm{y}_j) = (\vth_{j+1}-\vth_j,\ \vg_{j+1}-\vg_j)$ and chooses the step by a line search, so it
+        sees curvature that first-order methods ignore. On smooth, deterministic, full-batch problems it
+        converges far faster than Adam near a minimum. That is why PINN papers commonly finish with it after an
+        Adam phase. It needs exact, noise-free gradients: with mini-batches the pairs $(\bm{s}_j,\bm{y}_j)$ mix
+        different loss functions and the curvature estimate is corrupted, so it is rarely used for data-driven
+        models such as an FNO trained on many samples. It can also stall, or produce NaNs, if the line search
+        fails.
+\end{itemize}
+
+\subsection{5. Initialisation}
+For a layer $z_j = \sum_{i=1}^{n} W_{ji}a_i$ with fan-in $n$, and weights independent of the inputs, zero-mean
+and of variance $\sigma_w^2$:
+\begin{equation}
+  \Var(z_j) = n\,\sigma_w^2\, \mathbb{E}[a_i^2].
+\end{equation}
+To keep the signal's size roughly constant through depth, choose $\sigma_w^2 \approx 1/n$. The same argument run
+backwards on the gradients gives $1/n_{\text{out}}$; Xavier compromises between the two.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+\textbf{Scheme} & \textbf{Weight variance} & \textbf{Intended for} \\
+\midrule
+LeCun & $1/n_{\text{in}}$ & tanh and other activations with slope 1 at the origin \\
+Xavier / Glorot & $2/(n_{\text{in}}+n_{\text{out}})$ & tanh; also balances backward gradients. Common choice for PINNs \\
+Kaiming / He & $2/n_{\text{in}}$ & ReLU, which zeroes half its inputs \\
+PyTorch default (\texttt{Linear}) & $\mathcal{U}\!\left(\pm 1/\sqrt{n_{\text{in}}}\right)$, i.e.\ $1/(3n_{\text{in}})$ & General purpose; on the small side for deep tanh networks \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Too small and the signal shrinks geometrically with depth, so the output and the gradients vanish. Too large and
+tanh saturates at $\pm 1$, where $\tanh'\approx 0$, so the gradients vanish again. The effect compounds with depth:
+two hidden layers (Lesson~1) are forgiving; eight are not.
+
+\subsection{6. Loss functions}
+\begin{itemize}
+  \item \textbf{MSE}, $\frac1N\sum_i (\hat u_i - u_i)^2$: the default for regression and for PDE residuals. Its
+        scale depends on the scale of the data.
+  \item \textbf{Relative $L^2$}, computed per sample $s$ and then averaged over the batch:
+        \begin{equation}
+          \mathcal{L}_{\text{rel}} = \frac{1}{S}\sum_{s=1}^{S} \frac{\|\hat{\bm u}^{(s)} - \bm u^{(s)}\|_2}{\|\bm u^{(s)}\|_2}.
+        \end{equation}
+        It is scale-free, so samples with small amplitude count as much as large ones. It is the standard
+        training loss and error metric in the FNO literature, and the metric you will report in the project.
+  \item \textbf{Several terms}, as in a PINN's
+        $\mathcal{L} = \mathcal{L}_{\text{PDE}} + \mathcal{L}_{\text{IC}} + \mathcal{L}_{\text{BC}}$: the terms can
+        differ by orders of magnitude, and the largest dominates the gradient. Balancing them is a central PINN
+        problem (Lesson~4).
+\end{itemize}
+
+\subsection{7. Generalisation, overfitting and regularisation}
+\begin{itemize}
+  \item \textbf{Three splits.} Train: fit the parameters. Validation: choose hyperparameters and when to stop.
+        Test: report once, at the end. Choosing anything using the test set leaks information and makes the
+        reported error optimistic.
+  \item \textbf{Reading the curves.} Underfitting: training and validation losses both high and close together.
+        Overfitting: training loss keeps falling while validation loss turns upwards. A bug: training loss stuck
+        at a suspicious value (such as $\Var(y)$), exploding, or NaN.
+  \item \textbf{Weight decay} minimises $L(\vth) + \tfrac{\lambda}{2}\|\vth\|_2^2$. This is Tikhonov
+        regularisation, the same idea as regularising an ill-posed inverse problem: among parameters that fit,
+        prefer small ones.
+  \item \textbf{Early stopping}: keep the parameters with the best validation loss. Stopping an iterative method
+        early is itself a regulariser, as with truncated iteration for ill-posed linear systems.
+  \item \textbf{Data leakage in the project.} With 1000 trajectories of 100 time steps each, consecutive time steps
+        of one trajectory are nearly identical. Split by trajectory, never by individual time step, or the
+        validation set will be near-copies of the training set.
+\end{itemize}
+
+% ================================================================= SNIPPETS
+\section{Reference snippets}
+\expected{All of these were run on PyTorch 2.15 before inclusion.}
+
+\Needspace{18\baselineskip}
+\subsection{What \texttt{opt.step()} does for plain gradient descent}
+\begin{lstlisting}
+loss = loss_fn(model(x), y)
+loss.backward()
+with torch.no_grad():                 # the update must not be recorded in the graph
+    for p in model.parameters():
+        p -= lr * p.grad              # in-place, so the model's own tensors change
+        p.grad = None                 # what opt.zero_grad() does
+\end{lstlisting}
+
+\Needspace{18\baselineskip}
+\subsection{A schedule: step the optimiser first, then the scheduler}
+\begin{lstlisting}
+opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=n_epochs, eta_min=1e-5)
+for epoch in range(n_epochs):
+    opt.zero_grad()
+    loss = loss_fn(model(x), y)
+    loss.backward()
+    opt.step()
+    sched.step()                      # once per epoch, after opt.step()
+    lrs.append(sched.get_last_lr()[0])
+
+# ReduceLROnPlateau is different: it needs the monitored value
+plateau = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=200)
+plateau.step(val_loss)
+\end{lstlisting}
+
+\Needspace{18\baselineskip}
+\subsection{L-BFGS needs a closure that recomputes the loss}
+\begin{lstlisting}
+opt = torch.optim.LBFGS(model.parameters(), lr=1.0, max_iter=20,
+                        history_size=50, line_search_fn="strong_wolfe")
+def closure():
+    opt.zero_grad()
+    loss = loss_fn(model(x), y)
+    loss.backward()
+    return loss
+for it in range(200):                 # each call runs up to max_iter inner iterations
+    loss = opt.step(closure)
+\end{lstlisting}
+
+\Needspace{18\baselineskip}
+\subsection{Initialisation, gradient norm, early stopping}
+\begin{lstlisting}
+for m in model.modules():                          # Xavier initialisation
+    if isinstance(m, torch.nn.Linear):
+        torch.nn.init.xavier_normal_(m.weight)
+        torch.nn.init.zeros_(m.bias)
+
+# total gradient norm, after loss.backward(): a cheap training diagnostic
+gnorm = torch.cat([p.grad.flatten() for p in model.parameters()]).norm().item()
+
+# random train/validation split with its own seeded generator
+g = torch.Generator().manual_seed(0)
+perm = torch.randperm(n, generator=g)
+tr, va = perm[:n_train], perm[n_train:]
+
+# early stopping: keep a COPY of the best parameters
+import copy
+if val_loss < best_val:
+    best_val = val_loss
+    best_state = copy.deepcopy(model.state_dict())
+...
+model.load_state_dict(best_state)
+\end{lstlisting}
+
+% ================================================================= EXERCISES
+\section{Exercises}
+
+\subsection{Exercise 1: optimisers on a quadratic (about 1 hour)}
+No network:
+\begin{equation}
+  L(\vth) = \tfrac12\,\vth^{\mathsf T} H \vth,
+  \qquad H = \begin{pmatrix} 1 & 0 \\ 0 & \kappa \end{pmatrix},
+  \qquad \kappa = 100,
+  \qquad \vth_0 = (1,1)^{\mathsf T},
+\end{equation}
+in float64.
+\begin{enumerate}
+  \item Write gradient descent by hand (the first snippet, with $\vth$ as a single tensor). Run 300 steps at
+        $\eta = c\cdot 2/\lmax$ for $c \in \{0.5,\ 0.9,\ 0.99,\ 1.01\}$. Plot $\|\vth_k\|$ against $k$ on log axes.
+  \item Measure the convergence rate per step at $c=0.5$ and compare it with $|1-\eta\lmin|$. Then use
+        $\eta = 2/(\lmin+\lmax)$ and compare with $(\kappa-1)/(\kappa+1)$.
+  \item Run \texttt{torch.optim.SGD} with \texttt{momentum=0.9} and \texttt{torch.optim.Adam} on the same problem,
+        choosing each learning rate by a short search. Plot all trajectories in the $(\theta_1,\theta_2)$ plane
+        over the contours of $L$.
+\end{enumerate}
+\expected{Expected: divergence just above $c=1$ and nowhere below it; measured rates matching theory to several
+digits; gradient descent zig-zagging across the narrow valley; momentum converging much faster. Note what Adam
+does near the minimum and connect it to Lesson~1.}
+
+\Needspace{16\baselineskip}
+\subsection{Exercise 2: taming the spikes (about 1 hour 15 minutes)}
+Return to Lesson~1, Exercise~3: width 128, $\sin(2\pi x)$, 64 points, seed 1, 10\,000 epochs. Compare:
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Run} & \textbf{Setting} \\
+\midrule
+A (baseline, already done) & Adam, constant $\eta = 10^{-3}$ \\
+B & Adam, cosine decay from $10^{-3}$ to $10^{-5}$ \\
+C & Adam with \texttt{ReduceLROnPlateau} (factor 0.5, patience of your choice) \\
+D & Adam at $10^{-3}$ for 2\,000 epochs, then L-BFGS (strong-Wolfe line search) for 500 outer steps \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\expected{For each: final MSE, best MSE, number of spikes (define a spike, for example a jump by a factor of 10
+within 20 epochs), number of gradient evaluations, and wall-clock time. Plot the losses together and, on a second
+axis, the learning rate against epoch. Compare at equal numbers of gradient evaluations as well as at equal epochs:
+one L-BFGS step can use up to 20 gradient evaluations, so counting ``steps'' is not a fair comparison. This is the
+project's fairness rule in miniature.}
+
+\subsection{Exercise 3: initialisation in a deep network (about 1 hour)}
+\begin{enumerate}
+  \item Build a tanh MLP with 8 hidden layers of width 64. Initialise the weights with standard deviation
+        $\sigma_w/\sqrt{n_{\text{in}}}$ for $\sigma_w \in \{0.5,\ 1,\ 2\}$, biases zero.
+  \item Before training, pass 256 inputs from $[0,1]$ through the network. For each layer record the standard
+        deviation of the activations; after one backward pass of an MSE loss, record each layer's weight-gradient
+        norm. Plot both against layer index (log scale for gradients).
+  \item Train each initialisation, plus Xavier, for 3\,000 epochs on $\sin(2\pi x)$ with Adam at $10^{-3}$.
+        Compare loss curves.
+\end{enumerate}
+\expected{Expected: $\sigma_w = 0.5$ shrinks the activations geometrically with depth; $\sigma_w = 2$ saturates
+them near $\pm1$; $\sigma_w\approx 1$ and Xavier keep them roughly constant. Check whether the loss curves agree
+with the diagnostics at initialisation.}
+
+\subsection{Exercise 4: overfitting and regularisation (about 1 hour 15 minutes)}
+This completes the open item from Lesson~1.
+\begin{enumerate}
+  \item Draw 48 points uniformly at random on $[0,1]$ (seeded), with targets
+        $y_i = \sin(2\pi x_i) + \varepsilon_i$, $\varepsilon_i \sim \mathcal{N}(0,\,0.1^2)$. Split them
+        32 training and 16 validation. Make a clean, noise-free test set on a 512-point grid.
+  \item Train width 128 with Adam at $10^{-3}$ for 20\,000 epochs. Record training and validation loss every epoch,
+        and the test error against the clean function at the end.
+  \item Repeat with (a) AdamW, \texttt{weight\_decay} $\in\{10^{-4},10^{-2}\}$; (b) early stopping on validation
+        loss; (c) width 8.
+  \item Plot training and validation curves for all runs, and the fitted functions over the noisy points and the
+        clean target.
+\end{enumerate}
+\expected{Report a table: final training loss, best validation loss and its epoch, test error. Mark the noise
+floor: with noise variance $0.1^2 = 0.01$, a perfect model has training MSE about $0.01$, not 0. A training loss far
+below $0.01$ means the model is fitting the noise.}
+
+\subsection{Exercise 5: a reusable training function (about 30 minutes)}
+Write \texttt{fit(model, loss\_fn, opt, n\_epochs, sched=None, val\_fn=None, log\_every=...)} that returns a
+history dictionary: training loss, validation loss, learning rate and gradient norm per logged epoch, wall-clock
+time and parameter count. Use it for Exercise~4. Then write one RUNLOG-style entry for your longest Exercise~4 run,
+following the template in \texttt{RUNLOG.md}. This function becomes the core of \texttt{src/train/} in the project.
+
+% ================================================================= MISTAKES
+\section{Common mistakes}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.33\linewidth} X@{}}
+\toprule
+\textbf{Mistake} & \textbf{Symptom and fix} \\
+\midrule
+Scheduler stepped before the optimiser & PyTorch warns ``Detected call of \texttt{lr\_scheduler.step()} before
+  \texttt{optimizer.step()}'' and skips the first value of the schedule. Order: \texttt{opt.step()}, then
+  \texttt{sched.step()}. \\
+\texttt{ReduceLROnPlateau} stepped without a value & It needs the monitored loss: \texttt{plateau.step(val\_loss)}. \\
+Using Adam's \texttt{weight\_decay} and expecting AdamW & The decay is rescaled by the adaptive denominator. Use
+  \texttt{torch.optim.AdamW}. \\
+L-BFGS without a closure, or with mini-batches & \texttt{step()} needs a function that recomputes the loss; noisy
+  batches break the curvature estimate. Full batch only. \\
+\texttt{best\_state = model.state\_dict()} & \texttt{state\_dict()} returns references to the live tensors, so the
+  ``best'' copy keeps changing (checked on 2.15). Use \texttt{copy.deepcopy}. \\
+Early stopping or tuning on the test set & Optimistic reported error. Choose on validation; report test once. \\
+Comparing optimisers at one learning rate each & Unfair: each needs its own short learning-rate search. The same
+  rule as comparing a neural model with a properly tuned solver. \\
+Splitting time steps instead of trajectories & Validation set of near-copies; generalisation overstated. \\
+Updating parameters outside \texttt{torch.no\_grad()} & A manual step either errors (in-place change to a leaf that
+  requires grad) or gets recorded. Wrap updates in \texttt{no\_grad}. \\
+Only plotting the loss & Also log the gradient norm and learning rate; most training failures show there first. \\
+\bottomrule
+\end{tabularx}
+
+% ================================================================= QUESTIONS
+\section{Check questions}
+Answer in your own words, a few sentences each, with working where something is quantitative.
+
+\begin{minipage}{\linewidth}
+\textbf{Q1.} For $L(\vth) = \tfrac12\vth^{\mathsf T}H\vth$, derive the largest stable gradient-descent learning
+rate. Which CFD stability condition is this analogous to, and what plays the role of the stiffest mode?
+\begin{answerbox}\end{answerbox}
+\end{minipage}\par\medskip
+
+\begin{minipage}{\linewidth}
+\textbf{Q2.} Why does Adam's step not shrink as the gradient tends to zero? Use this to explain the late spikes
+in Lesson~1, and say what each fix you tested in Exercise~2 cost.
+\begin{answerbox}\end{answerbox}
+\end{minipage}\par\medskip
+
+\begin{minipage}{\linewidth}
+\textbf{Q3.} What does Xavier initialisation try to keep constant from layer to layer, and what goes wrong in a
+deep tanh network if the initial weights are too small or too large?
+\begin{answerbox}\end{answerbox}
+\end{minipage}\par\medskip
+
+\begin{minipage}{\linewidth}
+\textbf{Q4.} Why is L-BFGS a good way to finish training a PINN, but rarely used to train an FNO on 1000
+trajectories?
+\begin{answerbox}\end{answerbox}
+\end{minipage}\par\medskip
+
+\begin{minipage}{\linewidth}
+\textbf{Q5.} From training and validation curves, how do you tell apart underfitting, overfitting and a bug?
+Give one concrete signature of each.
+\begin{answerbox}\end{answerbox}
+\end{minipage}\par\medskip
+
+\begin{minipage}{\linewidth}
+\textbf{Q6.} In the project you will have 1000 trajectories of 100 time steps each. How should you split them
+into training, validation and test sets, and what goes wrong if you split by individual time step?
+\begin{answerbox}\end{answerbox}
+\end{minipage}\par\medskip
+
+% ================================================================= SELF-ASSESSMENT
+\Needspace{14\baselineskip}
+\section{Self-assessment}
+\begin{tabularx}{\linewidth}{@{}X p{0.2\linewidth}@{}}
+\toprule
+\textbf{Can you do this without notes?} & \textbf{Yes / not yet} \\
+\midrule
+Derive the gradient-descent stability limit and convergence rate on a quadratic & \\
+Write the Adam update and explain each term & \\
+Explain the difference between Adam's \texttt{weight\_decay} and AdamW & \\
+Set up a cosine schedule and an Adam-then-L-BFGS run & \\
+Explain variance-preserving initialisation for tanh and ReLU & \\
+Read training and validation curves and diagnose underfitting, overfitting or a bug & \\
+Implement early stopping correctly (deep copy of the state) & \\
+Design a split that avoids leakage for trajectory data & \\
+\bottomrule
+\end{tabularx}
+
+% ================================================================= RESOURCES
+\Needspace{10\baselineskip}
+\section{Resources}
+\expected{Confidence in brackets; verify before citing.}
+\begin{itemize}
+  \item Kingma and Ba, ``Adam: A Method for Stochastic Optimization'', ICLR 2015 (arXiv 2014). [confident]
+  \item Loshchilov and Hutter, ``Decoupled Weight Decay Regularization'', ICLR 2019. [confident]
+  \item Glorot and Bengio, ``Understanding the difficulty of training deep feedforward neural networks'',
+        AISTATS 2010. [confident]
+  \item He, Zhang, Ren and Sun, ``Delving Deep into Rectifiers'', ICCV 2015 (Kaiming initialisation). [confident]
+  \item Goodfellow, Bengio and Courville, \emph{Deep Learning} (2016), chapters 7 (regularisation) and 8
+        (optimisation). Free online. [confident]
+  \item Nocedal and Wright, \emph{Numerical Optimization}, 2nd ed.\ (2006): the L-BFGS chapter. [confident]
+  \item Cohen et al., ``Gradient Descent on Neural Networks Typically Occurs at the Edge of Stability'',
+        ICLR 2021. Directly about the $\eta < 2/\lmax$ picture in real networks. [fairly confident]
+  \item Karpathy, ``A Recipe for Training Neural Networks'' (blog post, 2019). Practical debugging habits.
+        [confident]
+  \item PyTorch documentation: \texttt{torch.optim}, including ``How to adjust learning rate''. [confident]
+\end{itemize}
+
+\textbf{Next:} Lesson~3 is the finite-volume Burgers reference solver: Rusanov flux, central diffusion, SSP-RK3, a
+stable time step, and verification against the Cole--Hopf solution with a grid-convergence study. It starts once
+these exercises are done and the check questions have been discussed.
+
+\end{document}

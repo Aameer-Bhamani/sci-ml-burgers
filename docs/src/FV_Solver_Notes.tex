@@ -1,0 +1,381 @@
+\documentclass[11pt,a4paper]{article}
+% Build:  cd docs/src && latexmk -pdf FV_Solver_Notes.tex && cp FV_Solver_Notes.pdf ..
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=18mm,bottom=22mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{needspace}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------- look
+\definecolor{navy}{HTML}{1F3A5F}
+\definecolor{greytxt}{HTML}{555555}
+\definecolor{rule}{HTML}{C9D3E0}
+\definecolor{boxbg}{HTML}{F6F8FB}
+\definecolor{codebg}{HTML}{F4F4F4}
+
+\titleformat{\section}{\Large\bfseries\sffamily\color{navy}}{\thesection}{8pt}{}
+\titleformat{\subsection}{\large\bfseries\sffamily\color{navy}}{\thesubsection}{8pt}{}
+\titlespacing*{\section}{0pt}{14pt}{5pt}
+\titlespacing*{\subsection}{0pt}{10pt}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[L]{\footnotesize\color{greytxt}Finite-volume Burgers solver: methods and verification}
+\fancyfoot[R]{\footnotesize\color{greytxt}Page \thepage}
+
+\newtcolorbox{note}{colback=boxbg,colframe=rule,boxrule=0.5pt,arc=1pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{codebg},frame=single,rulecolor=\color{rule},
+        framesep=4pt,xleftmargin=4pt,xrightmargin=4pt,columns=fullflexible,keepspaces=true,
+        showstringspaces=false,commentstyle=\color{greytxt},language=Python,upquote=true}
+
+\newcommand{\half}{\tfrac12}
+\newcommand{\iph}{{i+\frac12}}
+\newcommand{\imh}{{i-\frac12}}
+\newcommand{\dx}{\Delta x}
+\newcommand{\dt}{\Delta t}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\hypersetup{pdftitle={Finite-volume Burgers solver: methods and verification},pdfauthor={Zenithon ML for PDEs preparation}}
+
+\begin{document}
+
+{\sffamily\bfseries\color{navy}\fontsize{22}{26}\selectfont Finite-volume Burgers solver\par}
+\vspace{3pt}
+{\color{greytxt}Numerical methods, implementation and verification of the reference solver
+(\code{src/solvers/fv\_burgers.py}, \code{src/solvers/cole\_hopf.py}). Written 15 December 2026.\par}
+
+\begin{note}
+\textbf{Role in the project.} This solver is the ground truth for the project. It produces the
+reference solutions the PINN is compared against, and it generates the training data for the FNO.
+Every learned-model error in the project is measured against it, so it is verified first against an exact solution.
+\end{note}
+
+% =================================================================
+\section{Problem}
+Viscous Burgers' equation in conservation form on the periodic unit interval:
+\begin{equation}
+  u_t + f(u)_x = \nu\, u_{xx}, \qquad f(u) = \tfrac12 u^2, \qquad x \in [0,1)\ \text{periodic},\quad t \in [0,T].
+  \label{eq:burgers}
+\end{equation}
+The wave speed is $f'(u) = u$. Because $f$ is convex, characteristics converge where $u_x<0$. For
+$\nu=0$, a smooth initial condition then develops a shock in finite time; for $u_0=\sin 2\pi x$ this
+happens at $t^\ast = 1/\max(-u_0') = 1/(2\pi) \approx 0.159$. For $\nu>0$ the shock is replaced by a
+smooth but steep front. A balance of advection and diffusion across the front ($u\,u_x \sim \nu u_{xx}$)
+gives a width $\delta \sim \nu/\Delta u$, where $\Delta u$ is the jump across the front. Two properties
+are used below:
+\begin{itemize}
+  \item \textbf{Conservation:} $\frac{d}{dt}\int_0^1 u\,dx = 0$ for periodic boundaries.
+  \item \textbf{Maximum principle:} $\max_x |u(\cdot,t)|$ is non-increasing in $t$.
+\end{itemize}
+
+% =================================================================
+\section{Spatial discretisation: finite volumes}
+\subsection{Cell averages and the conservative update}
+The domain is split into $N$ uniform cells $C_i=[x_\imh,x_\iph]$, with $\dx = 1/N$ and centres
+$x_i=(i+\half)\dx$. The unknowns are cell averages, not point values:
+\[
+  \bar u_i(t) = \frac1{\dx}\int_{C_i} u(x,t)\,dx .
+\]
+Integrating \eqref{eq:burgers} over $C_i$ gives an \emph{exact} statement about fluxes through the cell faces:
+\[
+  \frac{d\bar u_i}{dt} = -\frac{f(u(x_\iph))-f(u(x_\imh))}{\dx} + \frac{\nu}{\dx}\bigl[u_x(x_\iph)-u_x(x_\imh)\bigr].
+\]
+The method replaces the face values by numerical approximations. This gives the semi-discrete system (method of lines)
+\begin{equation}
+  \frac{d\bar u_i}{dt} = L_i(\bar u) := -\frac{F_\iph - F_\imh}{\dx} + \nu\,\frac{\bar u_{i+1}-2\bar u_i+\bar u_{i-1}}{\dx^2}.
+  \label{eq:semidiscrete}
+\end{equation}
+Every face flux $F_\iph$ is added to one cell and subtracted from its neighbour. Summed over a
+periodic grid, the flux terms telescope to zero, so $\sum_i \bar u_i$ is conserved \emph{to round-off}
+at every step, whatever the accuracy of $F$. The test suite checks this (Section~\ref{sec:verification}).
+This is why a conservative scheme converges to the correct shock speed (Lax--Wendroff theorem), while a
+non-conservative discretisation of $u u_x$ can converge to a wrong one.
+
+\subsection{Numerical fluxes}
+A numerical flux $F_\iph = \hat F(u^L_\iph, u^R_\iph)$ takes the states just left and right of the face.
+It must be \emph{consistent}, $\hat F(u,u)=f(u)$. Two fluxes are implemented; both are monotone
+(non-decreasing in $u^L$, non-increasing in $u^R$).
+
+\textbf{Rusanov (local Lax--Friedrichs).} A central average plus dissipation scaled by the largest local wave speed:
+\[
+  \hat F_{\mathrm{Rus}}(u^L,u^R) = \half\bigl(f(u^L)+f(u^R)\bigr) - \half\, a\,(u^R-u^L), \qquad a=\max(|u^L|,|u^R|).
+\]
+It is simple, robust and cheap, but more diffusive than Godunov, particularly near sonic points
+($u\approx 0$).
+
+\textbf{Godunov (exact Riemann solver).} This flux evaluates $f$ at the exact solution of the Riemann
+problem with data $(u^L,u^R)$ on the face $x/t=0$. For convex $f$ this reduces to
+\[
+  \hat F_{\mathrm{God}}(u^L,u^R) =
+  \begin{cases}
+    \min_{u\in[u^L,u^R]} f(u) & u^L \le u^R \quad\text{(rarefaction)},\\[2pt]
+    \max_{u\in[u^R,u^L]} f(u) & u^L > u^R \quad\text{(shock)}.
+  \end{cases}
+\]
+For $f=\half u^2$: in the rarefaction case the minimum is $0$ if $u^L<0<u^R$ (a transonic rarefaction,
+where the sonic point $u=0$ lies inside the fan), and $\min(f(u^L),f(u^R))$ otherwise. In the shock case
+it is $\max(f(u^L),f(u^R))$. Godunov is the least dissipative monotone flux, and it handles the sonic
+point correctly.
+
+For this smooth viscous problem the choice matters little. With first-order states, Godunov was about 10\%
+more accurate than Rusanov at $N=64$ ($\nu=0.02$: $1.05\times10^{-2}$ against $1.17\times10^{-2}$), and the
+gap closed to under 1\% by $N=1024$ (a preliminary run, not in Table~\ref{tab:conv}). With MUSCL the two agree
+to two or three digits (Table~\ref{tab:conv}): the error is then dominated by the reconstruction, not by the flux.
+
+\subsection{Reconstruction of face states}
+\textbf{First order:} $u^L_\iph=\bar u_i$, $u^R_\iph=\bar u_{i+1}$. This is piecewise-constant data. It is
+very robust but only $O(\dx)$ accurate, and its numerical diffusion behaves like an extra viscosity
+$\sim a\dx/2$.
+
+\textbf{MUSCL with the minmod limiter.} Each cell gets a linear profile $\bar u_i + \sigma_i(x-x_i)$ with a limited slope
+\[
+  \sigma_i\dx = \operatorname{minmod}\bigl(\bar u_i-\bar u_{i-1},\ \bar u_{i+1}-\bar u_i\bigr), \qquad
+  \operatorname{minmod}(a,b)=\begin{cases}\operatorname{sign}(a)\min(|a|,|b|) & ab>0,\\ 0 & \text{otherwise,}\end{cases}
+\]
+which gives the face states
+\[
+  u^L_\iph = \bar u_i + \half\sigma_i\dx, \qquad u^R_\iph = \bar u_{i+1} - \half\sigma_{i+1}\dx .
+\]
+In smooth monotone regions both one-sided differences agree to leading order and the scheme is
+second order. Where they disagree in sign (at a local extremum, or across a discontinuity) the slope
+is set to zero, which prevents new oscillations: the scheme is TVD. The price is that the accuracy drops
+to first order in the few cells at each extremum. This degrades the $L^\infty$ error more than the
+$L^1$ error, which is why the convergence study reports $L^1$.
+
+\subsection{Diffusion}
+The viscous term uses the standard three-point Laplacian on the cell averages. Its truncation error is
+$\frac{\nu\dx^2}{12}u_{xxxx}$, so it is second order, matching MUSCL in smooth regions.
+
+% =================================================================
+\section{Time integration}
+\subsection{SSP-RK3}
+System \eqref{eq:semidiscrete} is integrated with the three-stage, third-order strong-stability-preserving
+Runge--Kutta method of Shu and Osher:
+\begin{align*}
+  u^{(1)} &= u^n + \dt\,L(u^n),\\
+  u^{(2)} &= \tfrac34 u^n + \tfrac14\bigl(u^{(1)} + \dt\,L(u^{(1)})\bigr),\\
+  u^{n+1} &= \tfrac13 u^n + \tfrac23\bigl(u^{(2)} + \dt\,L(u^{(2)})\bigr).
+\end{align*}
+Each stage is a \emph{convex combination} of forward-Euler steps. So if a forward-Euler step is TVD or
+satisfies a maximum principle under some limit $\dt\le\dt_{\mathrm{FE}}$, the whole RK3 step does too
+under the same limit (SSP coefficient $1$). A non-SSP third-order Runge--Kutta method has no such
+guarantee and can create oscillations near steep fronts even when it is linearly stable.
+
+\subsection{Time-step restrictions}
+Two limits apply, and the code takes the smaller:
+\begin{align*}
+  \text{advection (CFL):}\quad & \dt \le C_{\mathrm{adv}}\,\frac{\dx}{\max|u|}, & C_{\mathrm{adv}}&=0.4,\\
+  \text{diffusion:}\quad & \dt \le D\,\frac{\dx^2}{\nu}, & D&=0.4 .
+\end{align*}
+\emph{Origin of the diffusion limit.} The central Laplacian has eigenvalues
+$-\frac{4\nu}{\dx^2}\sin^2(k\dx/2) \in [-4\nu/\dx^2, 0]$. The RK3 stability polynomial
+$1+z+z^2/2+z^3/6$ has modulus at most $1$ on the negative real axis down to $z\approx-2.51$. Stability
+therefore needs $4\nu\dt/\dx^2 \lesssim 2.51$, i.e.\ $D\lesssim 0.63$; the code uses $0.4$ as a safety margin.
+
+\emph{Scaling.} The advection limit scales as $\dx$ and the diffusion limit as $\dx^2$. On fine grids or
+at large $\nu$ the diffusion limit dominates and the cost grows like $N^3$ rather than $N^2$. The timings in
+Table~\ref{tab:conv} show this.
+
+\subsection{Fixed step and output times}
+$\dt$ is computed once, from the \emph{initial} $\max|u|$. This is safe only because of the maximum
+principle ($\max|u|$ cannot grow). It would not be safe with forcing or other source terms, where
+$\dt$ would have to be recomputed each step. For each interval to the next save time, the step is
+shrunk slightly so that the save time is hit exactly: $n=\lceil \text{span}/\dt_{\max}\rceil$ steps of
+size $\text{span}/n$. For a batch of initial conditions, one $\dt$ (from the batch-wide $\max|u|$) is
+shared by all of them, so the batch advances as a single array.
+
+% =================================================================
+\section{Exact solution (Cole--Hopf)}
+\subsection{Transformation}
+Substituting $u=-2\nu\,\varphi_x/\varphi$ turns \eqref{eq:burgers} into the heat equation
+$\varphi_t=\nu\varphi_{xx}$, with initial data
+\[
+  \varphi_0(y)=\exp\Bigl(-\frac1{2\nu}\int_0^y u_0(s)\,ds\Bigr).
+\]
+The solution is $\varphi = G(\cdot,t) * \varphi_0$, with heat kernel
+$G(s,t)=(4\pi\nu t)^{-1/2}e^{-s^2/(4\nu t)}$. In $\varphi_x$ the derivative can be moved from the
+kernel onto $\varphi_0$, and $\varphi_0' = -u_0\varphi_0/(2\nu)$. This gives $u$ as a weighted average of the initial data:
+\begin{equation}
+  u(x,t) = \frac{\displaystyle\int u_0(y)\,w(x,y,t)\,dy}{\displaystyle\int w(x,y,t)\,dy},
+  \qquad
+  \log w = -\frac{(x-y)^2}{4\nu t} - \frac1{2\nu}\int_0^y u_0 .
+  \label{eq:colehopf}
+\end{equation}
+For $u_0=\sin 2\pi x$, $\int_0^y u_0 = (1-\cos 2\pi y)/(2\pi)$, so up to an additive constant
+$\log w = -\frac{(x-y)^2}{4\nu t} + z\cos 2\pi y$ with $z=1/(4\pi\nu)$.
+
+\subsection{Why not the Fourier--Bessel series}
+Expanding $e^{z\cos\theta}=I_0(z)+2\sum_k I_k(z)\cos k\theta$ gives a closed-form series for $u$. It was
+implemented first and matches the code to $10^{-15}$ at $\nu=0.1$. For $\nu\lesssim 0.01$ it returns
+NaN. The reason is that $\varphi$ is proportional to $e^{z\cos 2\pi x}$, which near $x=\half$ is smaller
+than its largest Fourier terms by a factor of about $e^{-2z}$. At $\nu=0.01/\pi$, $z=25$ and
+$e^{-50}\approx 2\times10^{-22}$, far below double-precision round-off ($\approx 10^{-16}$). The
+denominator becomes pure cancellation noise. Scaling the Bessel functions (\code{scipy.special.ive})
+removes the overflow but not this cancellation.
+
+\subsection{Evaluation in log space}
+Formula \eqref{eq:colehopf} has no such cancellation: both integrals have positive integrands. It is evaluated as follows.
+\begin{itemize}
+  \item Substitute $y=x-s$ and integrate over $|s|\le \sigma\sqrt{2z+40}$, where $\sigma=\sqrt{4\nu t}$.
+        Beyond this range the Gaussian factor is below $e^{-40}$ even after the largest possible boost
+        $e^{2z}$ from the cosine term.
+  \item Use the trapezoid rule with $\Delta y = \min(\sigma,\sqrt\nu)/40$, which resolves the narrowest feature of
+        $\log w$. The integrand is smooth and negligible at both ends, so the trapezoid rule converges
+        exponentially fast.
+  \item Use log-sum-exp: subtract $\max_s \log w$ before exponentiating. The common factor cancels in
+        the ratio and nothing overflows.
+\end{itemize}
+The FV solver evolves cell averages, so the reference is the exact \emph{cell average}, computed with
+4-point Gauss--Legendre quadrature in each cell. Comparing against point values at the cell centres would
+add a mismatch $\frac{\dx^2}{24}u_{xx}$ that is not solver error.
+
+\subsection{Checks of the exact solution}
+\begin{itemize}
+  \item It agrees with the Bessel series at $\nu=0.1$, $t\in\{0.05,0.5,1\}$ to $\le 8\times10^{-16}$.
+  \item The PDE residual, computed with central differences ($h=10^{-5}$) at $t=0.5$, is
+        $3\times10^{-7}$, $7\times10^{-6}$ and $7\times10^{-8}$ for $\nu=0.1,\ 0.01/\pi,\ 0.001/\pi$.
+        This is at the level of the finite-difference error itself: $\varepsilon/h^2\approx 10^{-6}$
+        for $u_{xx}$.
+\end{itemize}
+
+% =================================================================
+\section{Verification}\label{sec:verification}
+\subsection{Grid-convergence study}
+Run: \code{.venv/bin/python -m src.solvers.convergence\_study}. Hardware: MacBook Pro (M1), CPU,
+NumPy float64, single process. The error is the $L^1$ norm of the difference between computed and exact
+cell averages at the final time, $\frac1N\sum_i|\bar u_i-\bar u_i^{\mathrm{exact}}|$. The observed order is
+$p=\log_2(E_N/E_{2N})$.
+
+\begin{table}[h]
+\centering\small
+\caption{$L^1$ errors, observed orders and wall-clock times (single runs, 15 Dec 2026).}\label{tab:conv}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+case & scheme & $N=64$ & $128$ & $256$ & $512$ & $1024$ & $2048$\\
+\midrule
+$\nu=0.02$, $T=0.5$ & Rusanov, first & 1.17e-2 & 5.83e-3 & 2.89e-3 & 1.44e-3 & 7.16e-4 & 3.58e-4\\
+ & \quad order & & 1.01 & 1.01 & 1.01 & 1.00 & 1.00\\
+ & Rusanov, MUSCL & 1.22e-3 & 3.44e-4 & 9.08e-5 & 2.33e-5 & 5.89e-6 & 1.48e-6\\
+ & \quad order & & 1.82 & 1.92 & 1.96 & 1.98 & 1.99\\
+ & \quad time [s] & 0.01 & 0.05 & 0.19 & 0.83 & 3.67 & 17.7\\
+ & Godunov, MUSCL & 1.19e-3 & 3.43e-4 & 9.07e-5 & 2.33e-5 & 5.89e-6 & 1.48e-6\\
+\midrule
+$\nu=0.01/\pi$, $T=1$ & Rusanov, first & 1.24e-2 & 6.27e-3 & 3.12e-3 & 1.54e-3 & 7.64e-4 & 3.80e-4\\
+ & \quad order & & 0.98 & 1.01 & 1.02 & 1.01 & 1.01\\
+ & Rusanov, MUSCL & 1.57e-3 & 6.40e-4 & 1.93e-4 & 5.31e-5 & 1.39e-5 & 3.55e-6\\
+ & \quad order & & 1.29 & 1.73 & 1.86 & 1.93 & 1.97\\
+ & \quad time [s] & 0.02 & 0.04 & 0.07 & 0.26 & 1.15 & 5.59\\
+ & Godunov, MUSCL & 1.42e-3 & 6.11e-4 & 1.91e-4 & 5.29e-5 & 1.39e-5 & 3.55e-6\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{../../results/fv_convergence.png}
+\caption{Convergence of the FV solver against the Cole--Hopf solution. The first-order scheme follows
+$O(N^{-1})$ and MUSCL follows $O(N^{-2})$ (reference slopes dashed and dotted).}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.78\textwidth]{../../results/fv_snapshots.png}
+\caption{Solution at $\nu=0.01/\pi$ with $N=256$ (Rusanov + MUSCL; dots) against the exact solution (lines).
+The front steepens until about $t\approx0.16$ and then decays as viscosity dissipates energy at the front.}
+\end{figure}
+
+\needspace{8\baselineskip}
+\textbf{Two observations explained.}
+
+\emph{(a) Low observed order on coarse grids at small $\nu$.} At $\nu=0.01/\pi$ the MUSCL order is only $1.29$
+between $N=64$ and $128$, and rises to $1.97$ by $N=2048$. This is \emph{not} time-stepping error. Cutting
+$\dt$ by $4\times$ (both $C_{\mathrm{adv}}$ and $D$ from $0.4$ to $0.1$) changes the $L^1$ error only in the
+fifth digit ($1.5667\times10^{-3}$ against $1.5668\times10^{-3}$ at $N=64$). That is expected: at this $\nu$
+the step is advection-limited, $\dt\propto\dx$, so the RK3 error is $O(\dx^3)$ and sits below the
+$O(\dx^2)$ spatial error. The cause is that the front is \emph{under-resolved}. At $T=1$ the front has
+jump $\approx0.78$ and maximum slope $\approx28$, so its width is about $0.78/28\approx0.028$: roughly two
+cells at $N=64$ and seven at $N=256$. The Taylor expansion behind ``second order'' assumes
+$\dx\,|u_{xx}/u_x|\ll1$, which fails until the front spans many cells. Until then the run is
+\emph{pre-asymptotic}, and the limiter clips across most of the front. The general rule: the asymptotic
+order is only seen once $\dx$ is small compared with the smallest physical length scale.
+
+\emph{(b) The larger $\nu$ is slower.} Both runs at $N=2048$ are diffusion-limited ($\dt_{\mathrm{diff}}\ll
+\dt_{\mathrm{adv}}=1.95\times10^{-4}$). Because $\dt_{\mathrm{diff}}=D\dx^2/\nu$, a \emph{larger} $\nu$
+forces a \emph{smaller} step: $4.8\times10^{-6}$ at $\nu=0.02$ against $3.0\times10^{-5}$ at $\nu=0.01/\pi$.
+With the different final times this gives $1.05\times10^{5}$ against $3.3\times10^{4}$ steps, a ratio of
+$3.1$, which matches the measured time ratio ($17.7/5.59=3.2$). The cost of explicit diffusion grows like
+$\nu N^3$ (steps $\times$ cells). The cost of small $\nu$ comes from resolution instead: $N$ must grow
+like $1/\nu$ to resolve the front, and the advective step limit then gives a cost $\propto N^2\propto
+1/\nu^2$ in 1D (more generally $\propto N^{d+1}$ in $d$ dimensions).
+
+\subsection{Automated tests}
+\code{tests/test\_solver\_convergence.py}, run with \code{.venv/bin/python -m pytest -q}: 7 tests, all passing (about 4~s).
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+test & what it checks\\
+\midrule
+\code{test\_first\_order} (Rusanov, Godunov) & observed order within $0.1$ of $1$ at $\nu=0.02$, $N=256\to512$\\
+\code{test\_muscl\_second\_order} (both) & observed order $>1.9$ and $L^1$ error $<5\times10^{-5}$ at $N=512$\\
+\code{test\_conservation} & mean of $u$ (with a non-zero offset) conserved to $10^{-13}$ up to $t=1$\\
+\code{test\_batched\_matches\_single} & a batch of 3 initial conditions gives the same result as 3 single runs\\
+\code{test\_exact\_solution\_\ldots} & Cole--Hopf reproduces $u_0$ at $t=0$ and satisfies the PDE (residual $<10^{-4}$)\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% =================================================================
+\section{Usage}
+\begin{lstlisting}
+import numpy as np
+from src.solvers.fv_burgers import solve, cell_centres
+from src.solvers.cole_hopf import cole_hopf_sine_cell_averages
+
+N, nu = 256, 0.01 / np.pi
+u0 = cole_hopf_sine_cell_averages(N, 0.0, nu)          # shape (N,), or (B, N) for a batch
+U = solve(u0, nu, t_save=[0.25, 0.5, 1.0],             # returns shape (3, N), or (3, B, N)
+          flux_name="rusanov", recon="muscl")
+\end{lstlisting}
+Options: \code{flux\_name} in \{\code{"rusanov"}, \code{"godunov"}\}; \code{recon} in
+\{\code{"first"}, \code{"muscl"}\}; \code{cfl} and \code{diff\_number} set $C_{\mathrm{adv}}$ and $D$.
+
+% =================================================================
+\section{Limitations and design choices}
+\begin{itemize}
+  \item \textbf{Fixed time step} from the initial $\max|u|$. This relies on the maximum principle; it is not valid with forcing or source terms.
+  \item \textbf{Explicit diffusion} means $\dt\propto\dx^2/\nu$. At large $\nu$ or large $N$ this dominates the cost. An IMEX scheme (implicit diffusion, explicit advection) would remove the limit.
+  \item \textbf{Minmod} is the most diffusive TVD limiter and clips extrema to first order. A sharper limiter (MC, van Leer) or WENO reconstruction would reduce the error at the same $N$.
+  \item \textbf{Uniform periodic grid only}, CPU NumPy in float64. It is not ported to PyTorch or MPS (MPS has no float64).
+  \item \textbf{Exact solution only for $u_0=\sin 2\pi x$}. Formula \eqref{eq:colehopf} works for any periodic $u_0$ once $\int_0^y u_0$ is supplied; the FNO dataset (random initial conditions) is verified indirectly, through solver convergence and a resolution check.
+\end{itemize}
+
+% =================================================================
+\section{References}
+{\small Confidence in each citation is given in brackets. Verify before quoting any of them in writing.}
+\begin{itemize}[itemsep=1pt]
+  \item R.\,J.\ LeVeque, \emph{Finite Volume Methods for Hyperbolic Problems}, Cambridge University Press, 2002. Conservative form, Godunov and Rusanov fluxes, TVD limiters. [high]
+  \item C.-W.\ Shu and S.\ Osher, ``Efficient implementation of essentially non-oscillatory shock-capturing schemes'', \emph{J.\ Comput.\ Phys.} 77 (1988). The SSP-RK3 scheme used here. [high on authors, journal and year; medium on volume]
+  \item S.\ Gottlieb, C.-W.\ Shu and E.\ Tadmor, ``Strong stability-preserving high-order time discretization methods'', \emph{SIAM Review} 43 (2001). SSP theory. [high]
+  \item B.\ van Leer, ``Towards the ultimate conservative difference scheme V'', \emph{J.\ Comput.\ Phys.} 32 (1979). MUSCL. [high on title and year; medium on volume]
+  \item E.\ Hopf, \emph{Comm.\ Pure Appl.\ Math.} 3 (1950); J.\,D.\ Cole, \emph{Quart.\ Appl.\ Math.} 9 (1951). The Cole--Hopf transformation. [high on authors, journals and years; medium on volumes]
+  \item C.\ Basdevant et al., ``Spectral and finite difference solutions of the Burgers equation'', \emph{Computers \& Fluids} 14 (1986). Benchmark solutions computed from the Cole--Hopf integral by quadrature. [medium]
+  \item M.\ Raissi, P.\ Perdikaris and G.\,E.\ Karniadakis, ``Physics-informed neural networks\ldots'', \emph{J.\ Comput.\ Phys.} 378 (2019). Source of the $\nu=0.01/\pi$ benchmark that the PINN study uses (their domain is $[-1,1]$ with $u_0=-\sin\pi x$, not this one). [high]
+\end{itemize}
+
+\end{document}

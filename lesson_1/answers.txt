@@ -1,0 +1,13 @@
+Exercise 3: All the widths are able to converge to the correct target. The smaller widths take longer to converge. The spikes in the loss at different epochs are likely to be due to the optimiser oscillating about a minimum, because the learning rate was too large. Reducing this allowed the gradients to be computed better. Since the target is sufficiently smooth, and does not have that much noise, even a model with a very large number of widths converges for the fine grid. If the target had noise we would expect there to be overfitting, and a large mse on the fiine grid.
+
+Exercise 4: Removing the zero grad means that the gradients in the loss accumulate for every epoch, and trying to minimes e the loss with existing gradients means we will never converge to the minimum of the loss, and the model parameters will not be computed accurately for the target. If the shapes have a missmatch, the model will train on minimising only one direction for the error, meaning the minimisation will not happen globally, and mis-representing the loss, causing the model to not fit well. In fact from the results, the model will always tend to fit to the line y=0, which is the value at the first coordinate of the target, whihc the model only trains on.
+
+Q1: This is because it will be computationally expensive to numerically optimise the loss using differencing schemes over the parameter space of 10^6 parameters. Additionally, reverse-mode autodiff provides the gradients exactly (backprop) wherease numerically there is always some truncation error. 
+
+Q2: create_graph = True allows the evaluated gradient to be continuously differentiated, and a PINN needs this as usually in physics modelling, high derivative terms exist, which will be evaluated using create_graph.
+
+Q3: The error rises as we hot roundoff, and the error rises at exactly O(dx^2), and the smaller we go, the 2/dx in the denominator dominates the roundoff, and we accumulate more error. 
+
+Q4: The shape difference between the model and the target can cause the modle to converge to the wrong function. It can be spotted by analysing the difference between the moel(x) and y.
+
+Q5: We use tanh as it is infinitely differetiable, and ReLU vanbishes at the second derivative. Since in physics problems, second and higher derivatives are required we use tanh. In CFD the equavalent is using basis functions of at least the same smoothness as the weak form of the solution. 

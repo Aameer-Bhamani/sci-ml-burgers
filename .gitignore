@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+.Rhistory
+.ipynb_checkpoints/
+# large data and checkpoints stay out of git
+data/
+checkpoints/
+*.pt
+*.npz
+# private / third-party material, not for the public repo
+STA4026S,2024/
+docs/Claude_Code_Handoff_Prompt.md
+docs/Zenithon_Briefing_for_Claude_Code.pdf
+
+# LaTeX build files (sources in docs/src; compiled PDFs live in docs/)
+docs/src/*.aux
+docs/src/*.log
+docs/src/*.out
+docs/src/*.fls
+docs/src/*.fdb_latexmk
+docs/src/*.synctex.gz
+docs/src/*.pdf
