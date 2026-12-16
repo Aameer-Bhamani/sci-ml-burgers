@@ -61,8 +61,8 @@
 {\sffamily\bfseries\color{navy}\fontsize{22}{26}\selectfont Project plan\par}
 \vspace{3pt}
 {\color{greytxt}Learning Burgers' equation with a PINN, against a verified finite-volume solver. Goal, constraints,
-progress so far, and the plan to submission and beyond. Revised on Wednesday 16 December 2026: the FNO moves to
-after submission.\par}
+progress so far, and the plan to submission and beyond. Revised on the evening of Wednesday 16 December 2026: the FNO moves to after submission, the PINN failure is
+diagnosed, and the remaining work is cut to one remedy and the write-up.\par}
 
 \begin{note}
 \textbf{Overall goal.} Apply to Zenithon's ``ML for PDEs Intern'' role (Summer 2027, London) with a public portfolio
@@ -92,12 +92,12 @@ where and why does it fail, can the failure be fixed, and what does it cost agai
 
 \textbf{Experiments.}
 \begin{itemize}
-  \item \textbf{A. Viscosity study} at $\nu = 0.1,\ 0.01/\pi,\ 0.001/\pi$ (done; see below).
-  \item \textbf{B. Diagnosis} of the failure at $0.001/\pi$: where the error is, and whether it is a
-        \emph{representation} problem (the network cannot express the solution) or an \emph{optimisation} problem
-        (it can, but training does not find it).
-  \item \textbf{C. One or two remedies}, chosen from the diagnosis, each with a written prediction before it is run.
-  \item \textbf{D. Robustness and cost:} seed-to-seed variation; PINN against FV at equal accuracy.
+  \item \textbf{A. Viscosity study} at $\nu = 0.1,\ 0.01/\pi,\ 0.001/\pi$ (done).
+  \item \textbf{B. Diagnosis} of the failure at $0.001/\pi$ (done): the cause is sampling, not capacity and not the
+        optimiser.
+  \item \textbf{C. One remedy}, resampling the collocation points during Adam, with a written prediction. One run,
+        whatever the result.
+  \item \textbf{D. Cost:} PINN against FV at equal accuracy (table exists; goes into the README).
   \item \textbf{Moved to after submission:} the FNO (one-shot and autoregressive). \textbf{Cut:} ensembles, interface
         advection.
 \end{itemize}
@@ -141,72 +141,59 @@ Study tooling & best-weights handover to L-BFGS; sharpness logging; summary scri
 $\nu=0.1$ & relative $L^2$ $6.2\times10^{-5}$; 490\,s & RUNLOG\\
 $\nu=0.01/\pi$ & relative $L^2$ $1.8\times10^{-4}$; 464\,s & RUNLOG\\
 $\nu=0.001/\pi$ & \textbf{fails}: relative $L^2$ $0.41$, max error $2.0$; IC loss not converged; Adam's best at step 4916 & RUNLOG\\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Diagnosis of the failure (16 December)}}\\
+Predictions scored & error trend right, sizes wrong; spike and curvature claims corrected & RUNLOG\\
+Regression fit & same network fitted to the exact solution: relative $L^2$ $4.7\times10^{-3}$, front in the right place & RUNLOG\\
+Shock-point run & 8000 extra points near $x=0.5$: still fails; the network moved its front out of the strip & RUNLOG\\
+PINN loss of each network & wrong PINN scores $750\times$ lower than the near-exact fit on its own points, $250\times$ higher on a dense grid & RUNLOG; day report\\
+\textbf{Cause} & \textbf{sampling: the shock (width $\approx0.004$) hides between collocation points ($\approx0.011$ apart)} & day report (docs)\\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 % =================================================================
 \section{Plan to submission}
-\subsection{Wednesday 16 December: interpret the study, diagnose the failure}
+\subsection{Wednesday 16 December: diagnosis (done)}
+Predictions scored; regression fit; shock-point run; PINN loss of each network; diagnosis written (RUNLOG and
+\code{docs/Day\_Report\_2026-12-16.pdf}).
+
+\subsection{Thursday 17 December: one remedy, then the README}
 \begin{itemize}
-  \item \textbf{You:} run the summary script; compare each result with your written predictions; fill in the ``what
-        went wrong'' lines of the three study entries.
-  \item \textbf{Where is the error?} Error map and residual map at $0.001/\pi$, against the exact solution. Is the shock
-        misplaced, smeared, or missing? Is the IC itself wrong? (A maximum error of $2.0$ is twice the amplitude.)
-  \item \textbf{Representation or optimisation?} (Claude writes; about 10 minutes of CPU.) Fit the \emph{same} network
-        directly to the exact solution by regression, with no PDE. If it reaches a small error, the network can
-        represent the solution and the failure is in the PINN loss or its optimisation. This is the experiment that
-        could prove the obvious explanation wrong.
-  \item \textbf{Done when:} a written two-paragraph diagnosis, with the figures that support it.
+  \item \textbf{Morning (about 1.5 hours):} resample the collocation points during Adam (fresh random points every
+        step, so the gaps move), then L-BFGS on a larger fixed set. \textbf{You:} write the prediction first (does the
+        front end up at $x=0.5$? what relative $L^2$?), run it once, log it, and stop, \emph{whatever the result}.
+        Either outcome goes in the README.
+  \item \textbf{Afternoon:} start the README: question, method, results, diagnosis, limitations.
+  \item \textbf{Optional, in the background:} one extra seed at $0.001/\pi$.
 \end{itemize}
 
-\subsection{Thursday 17 December: remedies and robustness}
+\subsection{Friday 18 December: README and application}
 \begin{itemize}
-  \item \textbf{Choose one or two remedies from the diagnosis}, and write the prediction in RUNLOG first. Candidates,
-        each with a CFD analogue:
-  \begin{itemize}
-    \item \emph{Viscosity continuation}: start from the trained $0.01/\pi$ network and continue at $0.001/\pi$
-          (like continuation in Reynolds number to converge a hard steady case).
-    \item \emph{Residual-based adaptive collocation}: add points where the residual is largest (like adaptive mesh
-          refinement).
-    \item \emph{More collocation points or a larger network}: the brute-force control the other two must beat.
-  \end{itemize}
-  \item \textbf{Robustness (background):} seeds 1 and 2 at each $\nu$ without sharpness logging (about 6 runs of
-        8 minutes), so the results come with a spread, not a single number.
-  \item \textbf{Optional:} L-BFGS alone from the start, at $0.01/\pi$ (your prediction first).
-  \item \textbf{Done when:} the remedy result is logged and explained, whether it worked or not. A remedy that fails for
-        a reason you can explain is still a result.
-\end{itemize}
-
-\subsection{Friday 18 December: final comparison and write-up}
-\begin{itemize}
-  \item Final figures: error against $\nu$ with seed spread; error maps; loss and sharpness histories; the remedy.
-  \item PINN against FV at equal accuracy: the FV grid that matches the PINN's error, and both run times.
-  \item \textbf{README:} question, method, results with figures, honest limitations (one initial condition; one
-        hardware setup; the FNO not yet done), how it was built, what comes next.
-  \item Tests pass; repository tidy.
-\end{itemize}
-
-\subsection{Saturday 19 December: application and submission}
-\begin{itemize}
-  \item Rename the repository to match its contents (for example \code{burgers-pinn-vs-fv}); decide whether
-        \code{lesson\_1/} and the lesson PDFs stay out of the public repo; make it public.
+  \item Finish the README and choose its figures (error against $\nu$; the diagnosis figure; the equal-accuracy
+        table; the remedy result).
   \item \textbf{Application:} CV entry and cover note, written by you and checked by Claude for accuracy. Every number
-        must trace to RUNLOG or \code{results/}. The cover note can say the FNO is the next step and that you will send
-        it as an update.
-  \item \textbf{Figure quiz} (30 minutes): you explain every figure in the README: what it shows, why it looks that way,
-        what you would try next.
-  \item \textbf{Submit.}
+        must trace to RUNLOG or \code{results/}. The cover note says the FNO is the next step.
+  \item \textbf{Figure quiz} (30 minutes): you explain every README figure.
+  \item If everything is ready, submit on Friday evening.
+\end{itemize}
+
+\subsection{Saturday 19 December: final check and submission}
+\begin{itemize}
+  \item Rename the repository (for example \code{burgers-pinn-vs-fv}); decide whether \code{lesson\_1/} and the
+        lesson PDFs stay out of the public repo; make it public; check that the README renders and links work.
+  \item \textbf{Submit} (if not already done on Friday).
 \end{itemize}
 
 \subsection{Sunday 20 December: buffer}
 
 \subsection{Risks and what to cut}
 \begin{itemize}
-  \item \textbf{Main risk: Thursday.} A remedy may not work at all. That is acceptable if the diagnosis explains why;
-        do not keep trying remedies past Thursday evening.
-  \item \textbf{Cut order if time runs short:} first the L-BFGS-only run; then the second remedy; then the extra seeds
-        (state in the README that results are from a single seed).
+  \item \textbf{Main risk: rabbit holes.} The diagnosis is already a complete result. The remedy is one run; if it
+        fails, that is reported, not chased.
+  \item \textbf{Cut for this week} (on the after-submission list): residual-based adaptive refinement, extra seeds
+        beyond one, the L-BFGS-only run, the cosine run, further sharpness analysis.
+  \item \textbf{Cut order if time runs short:} the remedy itself. Never the README.
   \item \textbf{Scope discipline:} interesting side-effects go on a list for after submission, not into this week.
 \end{itemize}
 
@@ -216,7 +203,9 @@ $\nu=0.001/\pi$ & \textbf{fails}: relative $L^2$ $0.41$, max error $2.0$; IC los
   \item \done: emailed Zenithon to ask whether the listing has an application deadline. \textbf{Awaiting a reply.} If
         it gives a deadline before Saturday, bring submission forward and apply the cut order above.
   \item Check whether the internship exchange scheme is needed for the right to work in London.
-  \item Commit the RUNLOG predictions and study results.
+  \item Add a dated note to RUNLOG: the $\nu=0.1$ study run was executed twice (identical results; the saved files
+        show 467\,s training, the RUNLOG block 490\,s); the study entry headings say 16 December, but the runs were on
+        15 December (\code{metrics.json}).
 \end{itemize}
 
 % =================================================================

@@ -7,6 +7,13 @@ Run from the repo root, e.g.
 Outputs go to results/pinn/<tag>/: metrics.json, figures, and (gitignored) model.pt and history.npz.
 At the end the script prints a block to paste into RUNLOG.md; fill in the "what went wrong" line yourself.
 
+Diagnostic options (for the failure at small nu):
+    --fit exact      regression, not a PINN: the same network fitted to exact Cole-Hopf values at the same
+                     points (no PDE). Tests whether the network can REPRESENT the solution at all.
+    --n-shock K      K extra collocation points in the strip |x - 0.5| < --shock-halfwidth (all t), where the
+                     shock forms. Tests whether the residual is too sparsely SAMPLED near the shock. It uses
+                     prior knowledge of the shock position, so it is a diagnostic, not a remedy.
+
 Why two optimisers: Adam is robust far from a minimum, where the loss landscape of a PINN is badly
 conditioned; L-BFGS builds a curvature model and converges much faster close to a minimum, but needs
 deterministic full-batch gradients and a line search, and can stall or diverge from a poor start.
@@ -62,13 +69,18 @@ def get_args():
     p.add_argument("--device", default="cpu", choices=["cpu", "mps"])
     p.add_argument("--dtype", default="float64", choices=["float32", "float64"])
     p.add_argument("--tag", default=None)
+    p.add_argument("--fit", default="pinn", choices=["pinn", "exact"],
+                   help="exact: regression on Cole-Hopf values at the same points (no PDE), as a diagnostic")
+    p.add_argument("--n-shock", type=int, default=0, help="extra collocation points near x = 0.5")
+    p.add_argument("--shock-halfwidth", type=float, default=0.02)
     a = p.parse_args()
     if a.device == "mps" and a.dtype == "float64":
         p.error("MPS has no float64; use --dtype float32 with --device mps")
     return a
 
 
-def train(model, x_r, t_r, x_ic, args, log_every=1000):
+def train(model, terms, args, log_every=1000):
+    """terms() returns (total, residual-or-interior term, IC term) for the current weights."""
     hist = {"total": [], "residual": [], "ic": [], "sharpness": []}   # sharpness: (step, lambda_H, lambda_Adam)
 
     def record(total, lr_, lic):
@@ -80,7 +92,7 @@ def train(model, x_r, t_r, x_ic, args, log_every=1000):
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
     sched = (torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.adam_steps, eta_min=args.lr / 100)
              if args.lr_schedule == "cosine" else None)
-    loss_fn = lambda: pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)[0]
+    loss_fn = lambda: terms()[0]
     best_loss, best_step, best_state, t_sharp = math.inf, -1, None, 0.0
     t0 = time.perf_counter()
     for step in range(args.adam_steps):
@@ -92,7 +104,7 @@ def train(model, x_r, t_r, x_ic, args, log_every=1000):
             t_sharp += time.perf_counter() - ts
             print(f"       sharpness at step {step}: lambda_max(H) = {lam_h:.3e}, Adam-rescaled = {lam_a:.2f} (limit 38)")
         opt.zero_grad()
-        total, lr_, lic = pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)
+        total, lr_, lic = terms()
         total.backward()
         if total.item() < best_loss:          # loss of the weights BEFORE this step's update
             best_loss, best_step = total.item(), step
@@ -119,7 +131,7 @@ def train(model, x_r, t_r, x_ic, args, log_every=1000):
     def closure():
         nonlocal n_eval
         opt.zero_grad()
-        total, lr_, lic = pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)
+        total, lr_, lic = terms()
         total.backward()
         record(total, lr_, lic)
         n_eval += 1
@@ -162,8 +174,28 @@ def main():
     x_r = torch.rand(args.n_colloc, 1, device=device, dtype=dtype).requires_grad_(True)
     t_r = torch.rand(args.n_colloc, 1, device=device, dtype=dtype).requires_grad_(True)
     x_ic = (torch.arange(args.n_ic, device=device, dtype=dtype) / args.n_ic).reshape(-1, 1)
+    if args.n_shock:   # drawn AFTER the base points, so the base points match a run without them
+        xs = 0.5 + args.shock_halfwidth * (2 * torch.rand(args.n_shock, 1, device=device, dtype=dtype) - 1)
+        ts = torch.rand(args.n_shock, 1, device=device, dtype=dtype)
+        x_r = torch.cat([x_r.detach(), xs]).requires_grad_(True)
+        t_r = torch.cat([t_r.detach(), ts]).requires_grad_(True)
 
-    hist, timing = train(model, x_r, t_r, x_ic, args)
+    if args.fit == "pinn":
+        terms = lambda: pinn_loss(model, x_r, t_r, x_ic, args.nu, args.lambda_ic)
+    else:              # regression on exact values at the same points: no PDE anywhere
+        xr_np, tr_np = x_r.detach().cpu().numpy().ravel(), t_r.detach().cpu().numpy().ravel()
+        print(f"computing {xr_np.size} exact values for the regression fit ...")
+        u_r = np.array([cole_hopf_sine(np.array([xi]), ti, args.nu)[0] for xi, ti in zip(xr_np, tr_np)])
+        u_r = torch.tensor(u_r, device=device, dtype=dtype).reshape(-1, 1)
+        u_ic = torch.sin(2 * math.pi * x_ic)
+        x_d, t_d, t_ic = x_r.detach(), t_r.detach(), torch.zeros_like(x_ic)
+
+        def terms():
+            l_int = ((model(x_d, t_d) - u_r) ** 2).mean()
+            l_ic = ((model(x_ic, t_ic) - u_ic) ** 2).mean()
+            return l_int + args.lambda_ic * l_ic, l_int, l_ic
+
+    hist, timing = train(model, terms, args)
 
     # ---- evaluation against the exact solution, on a 256 x 101 grid of cell centres and times
     N = 256
@@ -192,27 +224,28 @@ def main():
     torch.save(model.state_dict(), out / "model.pt")
 
     nu_s = f"{args.nu:.4g}"
+    name = "PINN" if args.fit == "pinn" else "regression fit"
     spacetime_panels(x, t, [u_exact, u_pinn, np.abs(u_pinn - u_exact)],
-                     ["exact (Cole-Hopf)", "PINN", "|PINN - exact|"], out / "spacetime.png",
-                     suptitle=f"Burgers, nu = {nu_s}: PINN rel. L2 = {metrics['pinn_rel_l2']:.2e}")
+                     ["exact (Cole-Hopf)", name, f"|{name} - exact|"], out / "spacetime.png",
+                     suptitle=f"Burgers, nu = {nu_s}: {name} rel. L2 = {metrics['pinn_rel_l2']:.2e}")
     snapshot_lines(x, t, u_exact, u_pinn, [0.0, 0.25, 0.5, 1.0], out / "snapshots.png",
-                   title=f"nu = {nu_s}: exact (solid) vs PINN (dashed)")
-    loss_history(hist, args.adam_steps, out / "loss.png", title=f"PINN loss, nu = {nu_s}")
+                   labels=("exact", name), title=f"nu = {nu_s}: exact (solid) vs {name} (dashed)")
+    loss_history(hist, args.adam_steps, out / "loss.png", title=f"{name} loss, nu = {nu_s}")
 
     total_s = timing["adam_s"] + timing["lbfgs_s"]
     print(f"""
 ---------------- paste into RUNLOG.md ----------------
-### {metrics['date']}: pinn/{tag}, PINN on u0 = sin(2 pi x), nu = {nu_s}
+### {metrics['date']}: pinn/{tag}, {"PINN" if args.fit == "pinn" else "REGRESSION FIT to exact values (no PDE)"} on u0 = sin(2 pi x), nu = {nu_s}
 - **Model:** PeriodicMLP (cos/sin x-embedding, tanh), width {args.width}, {args.depth} hidden layers, Xavier init
 - **Parameters:** {n_params}
-- **Data:** {args.n_colloc} random collocation points in [0,1]x[0,1] (fixed), {args.n_ic} IC points
+- **Data:** {args.n_colloc} random {"collocation" if args.fit == "pinn" else "data"} points in [0,1]x[0,1] (fixed){f" + {args.n_shock} in |x - 0.5| < {args.shock_halfwidth}" if args.n_shock else ""}, {args.n_ic} IC points{"" if args.fit == "pinn" else "; loss = MSE to exact values (the 'residual' column in the history is this interior MSE)"}
 - **Hardware:** {args.device.upper()} (Apple M1), 1 device
 - **Precision:** {args.dtype}
 - **Optimiser / schedule:** Adam lr={args.lr} ({args.lr_schedule}) for {args.adam_steps} steps, then L-BFGS (strong Wolfe, history 50) from Adam's {"last" if args.adam_last else f"best weights (step {timing['adam_best_step']})"}
 - **Epochs / steps:** {args.adam_steps} Adam + {timing['lbfgs_iters_done']} L-BFGS iterations ({timing['lbfgs_evals']} evaluations)
 - **Wall-clock:** {total_s:.1f} s training (Adam {timing['adam_s']:.1f} s, L-BFGS {timing['lbfgs_s']:.1f} s){f"; plus {timing['sharpness_s']:.1f} s of sharpness measurements, excluded" if timing['sharpness_s'] else ""}
 - **Seed:** {args.seed}
-- **Final metrics:** loss {metrics['final_loss']:.2e} (residual {metrics['final_residual_loss']:.2e}, IC {metrics['final_ic_loss']:.2e}); rel. L2 vs exact {metrics['pinn_rel_l2']:.2e} (t=1: {metrics['pinn_rel_l2_t1']:.2e}), max abs {metrics['pinn_max_abs']:.2e}. FV N={N}: rel. L2 {metrics['fv_rel_l2']:.2e} in {t_fv:.2f} s
+- **Final metrics:** loss {metrics['final_loss']:.2e} ({"residual" if args.fit == "pinn" else "interior MSE"} {metrics['final_residual_loss']:.2e}, IC {metrics['final_ic_loss']:.2e}); rel. L2 vs exact {metrics['pinn_rel_l2']:.2e} (t=1: {metrics['pinn_rel_l2_t1']:.2e}), max abs {metrics['pinn_max_abs']:.2e}. FV N={N}: rel. L2 {metrics['fv_rel_l2']:.2e} in {t_fv:.2f} s
 - **What went wrong / what fixed it:** <fill in>
 - **Command / config:** `python -m src.train.train_pinn` with {json.dumps({k: v for k, v in vars(args).items()})}
 ------------------------------------------------------""")
