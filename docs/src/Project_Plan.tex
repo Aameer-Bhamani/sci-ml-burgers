@@ -35,7 +35,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \renewcommand{\headrulewidth}{0pt}
-\fancyfoot[L]{\footnotesize\color{greytxt}Project plan, as of 15 December 2026}
+\fancyfoot[L]{\footnotesize\color{greytxt}Project plan, as of 16 December 2026}
 \fancyfoot[R]{\footnotesize\color{greytxt}Page \thepage}
 
 \newtcolorbox{note}{colback=boxbg,colframe=rule,boxrule=0.5pt,arc=1pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
@@ -60,32 +60,46 @@
 
 {\sffamily\bfseries\color{navy}\fontsize{22}{26}\selectfont Project plan\par}
 \vspace{3pt}
-{\color{greytxt}Learning Burgers' equation: PINN vs FNO vs finite volume. Goal, constraints, progress so far, and the
-plan to submission and beyond. Status as of the evening of Tuesday 15 December 2026.\par}
+{\color{greytxt}Learning Burgers' equation with a PINN, against a verified finite-volume solver. Goal, constraints,
+progress so far, and the plan to submission and beyond. Revised on Wednesday 16 December 2026: the FNO moves to
+after submission.\par}
 
 \begin{note}
 \textbf{Overall goal.} Apply to Zenithon's ``ML for PDEs Intern'' role (Summer 2027, London) with a public portfolio
-project that shows PyTorch models you trained yourself, verified against a classical solver you understand.
-\textbf{Target: submit by Saturday 19 December 2026}, with Sunday 20 as a buffer. Then prepare in depth for interviews.
+project that shows a PyTorch model you trained yourself, verified against a classical solver you understand, and a
+diagnosis of where and why it fails.
+\textbf{Target: submit by Saturday 19 December 2026}, with Sunday 20 as a buffer. Then build the FNO and send it to
+Zenithon as an update, and prepare in depth for interviews.
+\end{note}
+
+\begin{note}
+\textbf{The change (16 December).} Rather than two methods done quickly, do one method well: the PINN study becomes the
+whole submitted project, with a diagnosed failure, a tested remedy, and a fair comparison with FV at equal accuracy.
+This matches the original handoff plan (``apply at the end of week 1 with the solver and PINN \dots\ the FNO clearly
+marked work in progress, then send an update'').
+\textbf{The cost, stated plainly:} Zenithon builds neural-operator surrogates, so the FNO is likely to come up in the
+interview. It is therefore the first job after submission, not something dropped.
 \end{note}
 
 % =================================================================
 \section{The project}
 \textbf{Research question.} On the 1D viscous Burgers equation
 \[
-  u_t + (u^2/2)_x = \nu u_{xx}, \qquad x\in[0,1)\ \text{periodic},\quad t\in[0,1],
+  u_t + (u^2/2)_x = \nu u_{xx}, \qquad x\in[0,1)\ \text{periodic},\quad t\in[0,1],\quad u_0=\sin 2\pi x,
 \]
-how do a physics-informed neural network (PINN) and a Fourier neural operator (FNO) compare with a verified
-finite-volume (FV) solver, in accuracy, cost at equal accuracy, behaviour as $\nu$ decreases, and generalisation to new
-initial conditions?
+how does a physics-informed neural network (PINN) compare with a verified finite-volume (FV) solver as $\nu$ decreases:
+where and why does it fail, can the failure be fixed, and what does it cost against FV \emph{at equal accuracy}?
 
 \textbf{Experiments.}
 \begin{itemize}
-  \item \textbf{A. PINN} on a single case ($u_0=\sin2\pi x$): how and why it degrades as $\nu$ decreases ($0.1$, $0.01/\pi$, $0.001/\pi$).
-  \item \textbf{B. FNO} trained on about 1000 random initial conditions at fixed $\nu$: one-shot ($u_0\mapsto u(1)$) and
-        autoregressive ($u(t)\mapsto u(t+\Delta t)$, rolled out).
-  \item \textbf{C. Evaluation:} PINN against FNO against FV, including what each costs and what each can and cannot do.
-  \item \textbf{Cut for this week:} deep ensembles, interface advection, $\nu$ sweeps for the FNO.
+  \item \textbf{A. Viscosity study} at $\nu = 0.1,\ 0.01/\pi,\ 0.001/\pi$ (done; see below).
+  \item \textbf{B. Diagnosis} of the failure at $0.001/\pi$: where the error is, and whether it is a
+        \emph{representation} problem (the network cannot express the solution) or an \emph{optimisation} problem
+        (it can, but training does not find it).
+  \item \textbf{C. One or two remedies}, chosen from the diagnosis, each with a written prediction before it is run.
+  \item \textbf{D. Robustness and cost:} seed-to-seed variation; PINN against FV at equal accuracy.
+  \item \textbf{Moved to after submission:} the FNO (one-shot and autoregressive). \textbf{Cut:} ensembles, interface
+        advection.
 \end{itemize}
 
 % =================================================================
@@ -95,10 +109,10 @@ initial conditions?
         hardware (one Apple M1, CPU or MPS), run times and experience. Nothing is rounded up. Citations carry a
         confidence level and are verified before use.
   \item \textbf{RUNLOG.md.} Every training run is logged by you, from your own terminal, including failures. Entries are
-        never edited afterwards except by a dated correction.
-  \item \textbf{Authorship.} Claude drafts most of the code; you read, run and question it. You write the PINN residual
-        (done) and the FNO spectral layer. Described accurately if asked: ``built with an AI coding assistant; I wrote
-        the residual and spectral layer and verified the solver against an exact solution.''
+        never edited afterwards except by a dated correction. Predictions are written \emph{before} the run.
+  \item \textbf{Authorship.} Claude drafts most of the code; you read, run and question it. You wrote the PINN residual.
+        Described accurately if asked: ``built with an AI coding assistant; I wrote the PDE residual, verified the
+        solver against an exact solution, and ran and interpreted every experiment.''
   \item \textbf{Time.} About 5 hours a day until Saturday.
 \end{itemize}
 
@@ -109,70 +123,77 @@ initial conditions?
 \toprule
 item & result & where\\
 \midrule
-\multicolumn{3}{@{}l}{\textit{Setup (12 December)}}\\
-Environment & Python 3.12.16, PyTorch 2.15.0 in \code{.venv}; MPS checked (FFT works; no float64) & requirements.txt\\
-Repository scaffold & package layout, RUNLOG template, README stub & repo root\\
-\midrule
-\multicolumn{3}{@{}l}{\textit{Lesson 1: autodiff and first networks (12--14 December)}}\\
-Exercises 1--4 & autograd vs finite differences; second derivatives; MLP width study; the zero\_grad and broadcasting bugs & lesson\_1\\
-Summary & answers, feedback, bug log & Lesson 1 summary (docs)\\
-\midrule
-\multicolumn{3}{@{}l}{\textit{Lesson 2 (partly; rest deferred until after submission)}}\\
-Notes & optimisers, schedules, L-BFGS, initialisation, validation; now includes the stability limit with momentum (38 for Adam) & Lesson 2 notes (docs)\\
+\multicolumn{3}{@{}l}{\textit{Setup and Lesson 1 (12--14 December)}}\\
+Environment & Python 3.12.16, PyTorch 2.15.0 in \code{.venv}; MPS checked & requirements.txt\\
+Lesson 1 & autograd vs finite differences; second derivatives; MLP width study; bug log & lesson\_1; summary (docs)\\
+Lesson 2 (part) & optimisers, schedules, L-BFGS; stability limit with momentum (38 for Adam) & Lesson 2 notes (docs)\\
 \midrule
 \multicolumn{3}{@{}l}{\textit{Day 1 of the sprint (15 December)}}\\
 FV solver & Rusanov/Godunov flux, MUSCL--minmod, SSP-RK3, batched; $L^1$ order $1.97$--$1.99$ against Cole--Hopf; 7 tests & src/solvers; solver notes (docs)\\
-Solver check questions & Q3 correct; Q1 and Q2 corrected and explained & day report\\
-Git and GitHub & private repo \code{burgers-pinn-fno-fv}; 3 commits & GitHub\\
+Git and GitHub & private repo \code{burgers-pinn-fno-fv} & GitHub\\
 PINN pipeline & periodic tanh MLP, Adam then L-BFGS, evaluation against exact and FV & src/models, src/train\\
 PINN residual (yours) & passes analytic and finite-difference gradient tests & src/models/pinn.py\\
 First PINN runs & $\nu=0.1$ and $0.01$: relative $L^2\approx3\times10^{-4}$, 91\,s CPU each & results/pinn; RUNLOG\\
 Adam spike diagnosis & rescaled curvature 38.3 against a limit of 38; recovery by Adam's step adaptation & day report\\
-Day report & everything above, with your answers and insights & day report (docs)\\
+Study tooling & best-weights handover to L-BFGS; sharpness logging; summary script (equal-accuracy FV) & src/eval\\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Viscosity study (run 15 December; 10k Adam + 5k L-BFGS, float64, CPU, seed 0)}}\\
+$\nu=0.1$ & relative $L^2$ $6.2\times10^{-5}$; 490\,s & RUNLOG\\
+$\nu=0.01/\pi$ & relative $L^2$ $1.8\times10^{-4}$; 464\,s & RUNLOG\\
+$\nu=0.001/\pi$ & \textbf{fails}: relative $L^2$ $0.41$, max error $2.0$; IC loss not converged; Adam's best at step 4916 & RUNLOG\\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 % =================================================================
 \section{Plan to submission}
-\subsection{Wednesday 16 December: PINN study}
+\subsection{Wednesday 16 December: interpret the study, diagnose the failure}
 \begin{itemize}
-  \item \textbf{Claude:} add an option to hand Adam's \emph{best} weights to L-BFGS, rather than its last (it was
-        mid-spike at $\nu=0.1$); a summary script producing the error-against-$\nu$ figure and the cost table.
-  \item \textbf{You:} run $\nu=0.1,\ 0.01/\pi,\ 0.001/\pi$ at 10k Adam + 5k L-BFGS (about 8 minutes each); write the
-        RUNLOG entries; explain where and why the PINN fails at $0.001/\pi$.
-  \item \textbf{Optional:} one run with a decaying learning rate on the hardest case, to test the spike explanation.
-  \item \textbf{Done when:} one figure of error against $\nu$; a table of PINN against FV at \emph{equal accuracy}
-        (find the FV grid that matches the PINN's error, and compare times).
+  \item \textbf{You:} run the summary script; compare each result with your written predictions; fill in the ``what
+        went wrong'' lines of the three study entries.
+  \item \textbf{Where is the error?} Error map and residual map at $0.001/\pi$, against the exact solution. Is the shock
+        misplaced, smeared, or missing? Is the IC itself wrong? (A maximum error of $2.0$ is twice the amplitude.)
+  \item \textbf{Representation or optimisation?} (Claude writes; about 10 minutes of CPU.) Fit the \emph{same} network
+        directly to the exact solution by regression, with no PDE. If it reaches a small error, the network can
+        represent the solution and the failure is in the PINN loss or its optimisation. This is the experiment that
+        could prove the obvious explanation wrong.
+  \item \textbf{Done when:} a written two-paragraph diagnosis, with the figures that support it.
 \end{itemize}
 
-\subsection{Thursday 17 December: FNO data and one-shot model}
+\subsection{Thursday 17 December: remedies and robustness}
 \begin{itemize}
-  \item \textbf{Briefing first:} what a Fourier layer does, in CFD terms (a learned global convolution, applied as a
-        multiplication of the lowest Fourier modes, like a spectral method).
-  \item \textbf{Data (Claude):} about 1000 periodic random initial conditions (Gaussian random field), solved in one
-        batched FV run at $N=1024$ for fixed $\nu$, downsampled to 256; saved snapshots; split 800/100/100
-        \emph{by trajectory}.
-  \item \textbf{Model:} \textbf{you write \code{SpectralConv1d}} (about 20 lines: \code{rfft}, multiply the lowest modes by
-        learned complex weights, \code{irfft}); Claude writes the FNO wrapper and the training loop (Adam with a decaying
-        schedule, relative-$L^2$ loss, MPS in float32).
-  \item \textbf{Done when:} test relative $L^2$ reported for $u_0\mapsto u(1)$, with prediction plots and RUNLOG entries.
+  \item \textbf{Choose one or two remedies from the diagnosis}, and write the prediction in RUNLOG first. Candidates,
+        each with a CFD analogue:
+  \begin{itemize}
+    \item \emph{Viscosity continuation}: start from the trained $0.01/\pi$ network and continue at $0.001/\pi$
+          (like continuation in Reynolds number to converge a hard steady case).
+    \item \emph{Residual-based adaptive collocation}: add points where the residual is largest (like adaptive mesh
+          refinement).
+    \item \emph{More collocation points or a larger network}: the brute-force control the other two must beat.
+  \end{itemize}
+  \item \textbf{Robustness (background):} seeds 1 and 2 at each $\nu$ without sharpness logging (about 6 runs of
+        8 minutes), so the results come with a spread, not a single number.
+  \item \textbf{Optional:} L-BFGS alone from the start, at $0.01/\pi$ (your prediction first).
+  \item \textbf{Done when:} the remedy result is logged and explained, whether it worked or not. A remedy that fails for
+        a reason you can explain is still a result.
 \end{itemize}
 
-\subsection{Friday 18 December: rollout and comparison}
+\subsection{Friday 18 December: final comparison and write-up}
 \begin{itemize}
-  \item Autoregressive FNO ($u(t)\mapsto u(t+\Delta t)$, about 20 steps); error growth against rollout time.
-  \item Final comparison: accuracy; training cost; inference cost; generalisation (a PINN is retrained for every new
-        initial condition, an FNO is not, but an FNO needs a solver to make its training data).
-  \item \textbf{You:} interpret the error growth; all runs logged.
+  \item Final figures: error against $\nu$ with seed spread; error maps; loss and sharpness histories; the remedy.
+  \item PINN against FV at equal accuracy: the FV grid that matches the PINN's error, and both run times.
+  \item \textbf{README:} question, method, results with figures, honest limitations (one initial condition; one
+        hardware setup; the FNO not yet done), how it was built, what comes next.
+  \item Tests pass; repository tidy.
 \end{itemize}
 
-\subsection{Saturday 19 December: write-up and submission}
+\subsection{Saturday 19 December: application and submission}
 \begin{itemize}
-  \item \textbf{README:} question, method, results with figures, honest limitations, how it was built.
-  \item Decide whether \code{lesson\_1/} and the lesson PDFs leave the public repo, then make the repository public.
+  \item Rename the repository to match its contents (for example \code{burgers-pinn-vs-fv}); decide whether
+        \code{lesson\_1/} and the lesson PDFs stay out of the public repo; make it public.
   \item \textbf{Application:} CV entry and cover note, written by you and checked by Claude for accuracy. Every number
-        must trace to RUNLOG or \code{results/}.
+        must trace to RUNLOG or \code{results/}. The cover note can say the FNO is the next step and that you will send
+        it as an update.
   \item \textbf{Figure quiz} (30 minutes): you explain every figure in the README: what it shows, why it looks that way,
         what you would try next.
   \item \textbf{Submit.}
@@ -182,40 +203,45 @@ Day report & everything above, with your answers and insights & day report (docs
 
 \subsection{Risks and what to cut}
 \begin{itemize}
-  \item \textbf{Main risk: Thursday.} The FNO combines the most new material: random-field data, complex-valued weights,
-        MPS quirks, and a proper train/validation/test split. A slip pushes into Friday.
-  \item \textbf{Cut order if time runs short:} first the learning-rate-decay run; then the autoregressive FNO. The PINN
-        study with the one-shot FNO is still a complete project.
+  \item \textbf{Main risk: Thursday.} A remedy may not work at all. That is acceptable if the diagnosis explains why;
+        do not keep trying remedies past Thursday evening.
+  \item \textbf{Cut order if time runs short:} first the L-BFGS-only run; then the second remedy; then the extra seeds
+        (state in the README that results are from a single seed).
   \item \textbf{Scope discipline:} interesting side-effects go on a list for after submission, not into this week.
 \end{itemize}
 
 % =================================================================
 \section{Admin, this week}
 \begin{itemize}
-  \item \done: emailed Zenithon to ask whether the listing has an application deadline. \textbf{Awaiting a reply.} If the reply gives a deadline before Saturday, bring the submission forward and apply the cut order above; if it gives a later one, keep Saturday as the target.
+  \item \done: emailed Zenithon to ask whether the listing has an application deadline. \textbf{Awaiting a reply.} If
+        it gives a deadline before Saturday, bring submission forward and apply the cut order above.
   \item Check whether the internship exchange scheme is needed for the right to work in London.
-  \item Add the missing $\nu=0.01$ RUNLOG entry; delete the stray separator line after the $\nu=0.1$ entry.
+  \item Commit the RUNLOG predictions and study results.
 \end{itemize}
 
 % =================================================================
-\section{After submission: interview preparation}
-Interviews would likely be some weeks after submission; this phase turns ``I ran it'' into ``I understand it''.
+\section{After submission}
+\subsection{First: the FNO, sent as an update}
+About a week at 5 hours a day: Gaussian-random-field initial conditions solved with the batched FV solver; you write
+\code{SpectralConv1d}; one-shot and then autoregressive models; rollout error growth; cost including the break-even
+number of queries against FV. Send Zenithon a short update with the results.
+
+\subsection{Then: interview preparation}
 \begin{enumerate}
-  \item \textbf{Rebuild from memory}, without looking: the FV time step, the PINN residual, the FNO forward pass.
-  \item \textbf{The rest of Lesson 2:} learning-rate schedules against L-BFGS (Exercise 2), validation and overfitting
-        (Exercise 4).
-  \item \textbf{Theory behind the results:} why PINNs fail at low $\nu$ (spectral bias, competing loss terms, causality);
-        why autoregressive error grows; why FFT truncation struggles with shocks; the Adam edge-of-stability result.
+  \item \textbf{Rebuild from memory}, without looking: the FV time step, the PINN residual, an Adam step, the FNO forward pass.
+  \item \textbf{PINN theory behind your results:} failure modes at low $\nu$ (spectral bias, competing loss terms,
+        causality, ill-conditioning from derivatives in the loss). Reading, with citations to verify:
+        Krishnapriyan et al.\ (2021) on PINN failure modes; Wang, Sankaran and Perdikaris (2022) on causality.
+  \item \textbf{The rest of Lesson 2:} schedules against L-BFGS; validation and overfitting.
+  \item \textbf{Neural operators:} FNO internals, mode truncation, resolution invariance, rollout stability.
   \item \textbf{Mock interviews:} a project deep dive, ML fundamentals, CFD crossover questions.
-  \item \textbf{Phase 2 topics:} DeepONet, U-Net, graph neural networks, hybrid ML--solver methods, transformers for PDEs,
-        uncertainty with deep ensembles, and the concepts of multi-GPU training (DDP and FSDP).
-  \item \textbf{Optional project extensions:} the cut experiments (ensembles, $\nu$ sweep for the FNO), sent to Zenithon
-        as an update if they add something.
+  \item \textbf{Phase 2 topics:} DeepONet, U-Net, graph networks, transformers for PDEs, uncertainty with deep ensembles,
+        multi-GPU training concepts (DDP and FSDP).
 \end{enumerate}
 
 \section{The habit to build}
-Today's recurring weakness was stating a plausible mechanism without testing it (time-step error, ``stochastic''
-recovery, the direction of $\nu$ in the time-step limit). Before answering any ``why'' this week, say which experiment would
-prove you wrong, and run it if it is cheap. That habit is worth more in the interview than any single fact.
+The recurring weakness so far has been stating a plausible mechanism without testing it. Before answering any ``why''
+this week, say which experiment would prove you wrong, and run it if it is cheap. Thursday's remedies are exactly this:
+each one is a hypothesis about the cause of the failure, so write the prediction first.
 
 \end{document}
