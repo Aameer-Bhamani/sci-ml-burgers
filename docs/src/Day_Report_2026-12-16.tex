@@ -69,7 +69,8 @@ up to 5k L-BFGS iterations, unless stated.\par}
 collocation points are on average about $0.011$ apart. The PINN exploits this: it places a misplaced shock
 \emph{between} the points, where its huge PDE residual is never measured, and pays only a small price in the initial
 condition. The optimisers did their job on the loss they were given; the loss, as sampled, prefers the wrong
-answer. \textbf{The cause is sampling, not network capacity and not the optimiser.}
+answer. In ML terms the PINN \textbf{overfits its collocation points}. \textbf{The cause is sampling, not network
+capacity and not the optimiser.}
 \end{note}
 
 % =================================================================
@@ -239,6 +240,14 @@ regression fit (near exact) & $4.4$ & $0.27$ & $4.7\times10^{-3}$\\
         them.
 \end{itemize}
 
+\textbf{This is overfitting.} The training points play the role of a training set and the uniform grid the role of a
+held-out (validation) set. A PINN loss of $5.8\times10^{-3}$ on the training points against $70$ on points it never
+trained on is a train/held-out gap of about $10^4$: the classic signature of overfitting. The points themselves are not
+biased (they are uniform random); the \emph{network} has fitted itself to those particular points rather than to the
+whole domain. For smooth solutions this hardly matters, because a function that satisfies the PDE at 8000 points also
+satisfies it in between. At small $\nu$ the shock is narrower than the gaps, which leaves room for the network to do
+something wrong where it is never checked.
+
 \subsection{Conclusion}
 \begin{note}
 \textbf{Mechanism.} The shock ($\approx0.004$ wide) is narrower than the spacing of the collocation points
@@ -250,6 +259,13 @@ real, but it is a \emph{symptom}: it exists only because the sampled residual ca
 $0.47\to0.43$ with shock points). An FV scheme that under-resolves a shock is still conservative, so the shock moves at
 the right speed (Rankine--Hugoniot). A collocation residual has no conservation built in, so a shock can sit or move
 anywhere that is not sampled.
+
+\textbf{In ML terms:} the PINN overfits its collocation points, and the shock is where the overfitting hides.
+
+\textbf{A diagnostic that needs no exact solution.} In a real problem there is no Cole--Hopf solution to compare with,
+but the PDE residual can always be measured on fresh points the network never trained on. A large gap between the
+training and held-out residual would have flagged this failure on its own. Monitoring a held-out residual during
+training is cheap and should be standard.
 
 \textbf{Why only at small $\nu$.} The shock width scales with $\nu$. At $\nu=0.01/\pi$ the front is about $0.015$ wide
 (max $|u_x|\approx140$), wider than the point spacing, so it cannot hide; at $0.001/\pi$ it is about $0.004$ wide and
@@ -278,7 +294,7 @@ points near the front has not been plotted.
 \section{Next}
 \begin{itemize}
   \item \textbf{Thursday morning, one run:} resample the collocation points during Adam, so the gaps move every step
-        and the front has nowhere to hide; then L-BFGS on a larger fixed set. Prediction first; log the result,
+        and the front has nowhere to hide (the PINN analogue of fresh data every step, which prevents overfitting); then L-BFGS on a larger fixed set. Prediction first; log the result,
         whatever it is, and stop.
   \item \textbf{Thursday afternoon onwards:} the README, then the application (Friday), submission by Saturday.
   \item \textbf{After submission:} residual-based adaptive refinement, more seeds, the FNO.
