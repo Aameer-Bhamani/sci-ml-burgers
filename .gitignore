@@ -23,3 +23,11 @@ docs/src/*.fls
 docs/src/*.fdb_latexmk
 docs/src/*.synctex.gz
 docs/src/*.pdf
+
+# personal planning documents and day reports (kept locally, not in the public repo)
+docs/Project_Plan.pdf
+docs/Day_Plan_*.pdf
+docs/Day_Report_*.pdf
+docs/src/Project_Plan.tex
+docs/src/Day_Plan_*.tex
+docs/src/Day_Report_*.tex

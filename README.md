@@ -167,4 +167,4 @@ Every run, including failures, is logged in [`RUNLOG.md`](RUNLOG.md), with my pr
 - `src/train/train_pinn.py`: training (Adam → L-BFGS; options for resampling, shock points, regression fit)
 - `src/eval/`: summary tables and figures, diagnosis maps, loss comparison, sharpness
 - `tests/`: solver convergence and gradient checks
-- `docs/`: solver notes and day reports
+- `docs/`: solver notes and lesson notes
