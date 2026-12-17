@@ -190,3 +190,20 @@ Environment: Python 3.12.16, PyTorch 2.15.0 (see requirements.txt).
 - Diagnosis: with a fixed, finite set of collocation points, a PINN cannot see features narrower than the point spacing. At nu = 0.001/pi it exploits this by placing a misplaced shock between the points, trading a small IC error for a residual it never measures. The root cause is sampling, not capacity, and not the optimiser.
 - Limitations: one seed for every run. A different seed may put the front elsewhere, which would be consistent with this picture but has not been tested.
 - Next (Thursday): remedies that stop the front hiding. (1) Resample the collocation points during Adam, so the gaps move every step, then finish with L-BFGS on a larger fixed set. (2) Residual-based adaptive refinement: periodically evaluate the residual on a dense candidate set and add the worst points, which finds the front wherever it is. Predictions to be written before each run.
+
+### Trying resampling training points as a remedy
+### 2026-12-16: pinn/remedy_resample_nu1e-3pi, PINN on u0 = sin(2 pi x), nu = 0.0003183
+- **Model:** PeriodicMLP (cos/sin x-embedding, tanh), width 32, 6 hidden layers, Xavier init
+- **Parameters:** 5441
+- **Data:** 8000 random collocation points in [0,1]x[0,1] (fixed), 256 IC points
+- **Hardware:** CPU (Apple M1), 1 device
+- **Precision:** float64
+- **Optimiser / schedule:** Adam lr=0.001 (constant) for 10000 steps, then L-BFGS (strong Wolfe, history 50) from Adam's last weights
+- **Epochs / steps:** 10000 Adam + 5000 L-BFGS iterations (5568 evaluations); collocation points resampled every 1 Adam step(s) and for each 500-iteration L-BFGS chunk
+- **Wall-clock:** 464.3 s training (Adam 296.0 s, L-BFGS 168.3 s); plus 0.5 s of held-out checks, excluded
+- **Seed:** 0
+- **Final metrics:** loss 5.68e-03 (residual 1.42e-03, IC 4.26e-03); rel. L2 vs exact 6.52e-01 (t=1: 1.06e+00), max abs 1.97e+00. FV N=256: rel. L2 2.30e-02 in 0.08 s
+- **Held-out residual** (mean squared PDE residual on a fixed uniform 256 x 100 grid, never trained on): 5.09e-02 after 1001 Adam steps; 2.96e-02 after 2001 Adam steps; 4.19e-02 after 3001 Adam steps; 7.04e-03 after 4001 Adam steps; 7.10e-03 after 5001 Adam steps; 7.31e-03 after 6001 Adam steps; 9.75e-03 after 7001 Adam steps; 4.98e-03 after 8001 Adam steps; 5.93e-02 after 9001 Adam steps; 1.07e-02 at the end of Adam; 2.61e+01 at the end; final training residual 1.42e-03
+- **What went wrong / what fixed it:** No needed fix.
+- **Command / config:** `python -m src.train.train_pinn` with {"nu": 0.0003183098861837907, "width": 32, "depth": 6, "n_colloc": 8000, "n_ic": 256, "lambda_ic": 1.0, "adam_steps": 10000, "lr": 0.001, "lr_schedule": "constant", "adam_last": false, "sharpness_every": 0, "lbfgs_iters": 5000, "seed": 0, "device": "cpu", "dtype": "float64", "tag": "remedy_resample_nu1e-3pi", "fit": "pinn", "n_shock": 0, "shock_halfwidth": 0.02, "resample_every": 1, "lbfgs_chunk": 500}
+
