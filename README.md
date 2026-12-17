@@ -35,9 +35,9 @@ Details: [`docs/FV_Solver_Notes.pdf`](docs/FV_Solver_Notes.pdf), [`results/fv_co
 - Inputs: [cos 2πx, sin 2πx, 2t − 1]. The periodic boundary condition is built into the inputs (hard constraint); the initial condition is implemented weakly through the loss function.
 - Loss: The network must train on the PDE being analysed, with the aim of capturing the physics of the problem. This is given as a mean squared PDE residual at $N_r = 8000$ random collocation points in $x$ and $t$, plus the initial-condition error at $N_0 = 256$ points, with $\lambda_{IC} = 1$. Residual derivatives come from autograd.
 
-  ```math
-  \mathcal{L} = \frac{1}{N_r}\sum_{i=1}^{N_r} r(x_i,t_i)^2 + \lambda_{IC}\,\frac{1}{N_0}\sum_{j=1}^{N_0} \big(u(x_j,0)-\sin 2\pi x_j\big)^2,
-  \qquad r = u_t + u\,u_x - \nu\, u_{xx}
+```math
+\mathcal{L} = \frac{1}{N_r}\sum_{i=1}^{N_r} r(x_i,t_i)^2 + \lambda_{IC}\,\frac{1}{N_0}\sum_{j=1}^{N_0} \big(u(x_j,0)-\sin 2\pi x_j\big)^2,
+\qquad r = u_t + u\,u_x - \nu\, u_{xx}
   ```
 - Training: 10 000 Adam steps (lr 1e-3), then up to 5000 L-BFGS iterations (strong Wolfe line search).
 - Setup: float64 on an Apple M1 **CPU**, seed 0.
